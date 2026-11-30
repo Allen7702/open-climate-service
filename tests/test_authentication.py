@@ -29,7 +29,8 @@ from open_geo_service.auth.tokens import Tier, configured_tokens
 from open_geo_service.ingestions import services as ingestion_services
 from open_geo_service.ingestions.schemas import ArtifactFormat
 from open_geo_service.main import app
-from open_geo_service.openeo.jobs import get_openeo_job_service
+from open_geo_service.openeo.jobs import get_openeo_job_service, store_update_job
+from open_geo_service.openeo.schemas import OpenEOJobStatus
 from open_geo_service.stac import catalog_files
 from open_geo_service.stac import documents as stac_documents
 from open_geo_service.stac import services as stac_services
@@ -196,27 +197,28 @@ class People:
 
     mine: dict[str, str]
     other: dict[str, str]
-    operator: dict[str, str] | None
+    operator: dict[str, str]
 
 
 @pytest.fixture(params=["tokens", "oidc"])
 def people(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> People:
     """Named tokens on an open instance, or people from an OIDC provider on a gated one with no tokens.
 
-    The second is where a resumed batch job finds its owner from the provider configuration alone.
-    It has no operator: people get the authenticated tier, and operators use named tokens.
+    The second is where a resumed batch job finds its owner, and the operator their tier, from the
+    provider configuration alone.
     """
     if request.param == "tokens":
         _turn_on(monkeypatch)
         return People(_bearer(CLIENT_SECRET), _bearer(OTHER_SECRET), _bearer(OPERATOR_SECRET))
-    _configure_oidc(monkeypatch, tokens=[], require_for_read=True)
+    _configure_oidc(monkeypatch, tokens=[], require_for_read=True, operators=["sub-carol"])
     provider = FakeProvider(monkeypatch)
-    return People(provider.bearer("alice"), provider.bearer("bob"), None)
+    return People(provider.bearer("alice"), provider.bearer("bob"), provider.bearer("carol"))
 
 
-def _finished(client: TestClient, job_id: str, headers: dict[str, str]) -> str:
-    """Start a batch job and return the status it ends in."""
-    client.post(f"/jobs/{job_id}/results", headers=headers)
+def _finished(client: TestClient, job_id: str, headers: dict[str, str], *, start: bool = True) -> str:
+    """Start a batch job, unless it was started already, and return the status it ends in."""
+    if start:
+        client.post(f"/jobs/{job_id}/results", headers=headers)
     deadline = time.monotonic() + 30
     while (status := client.get(f"/jobs/{job_id}", headers=headers).json()["status"]) not in ("error", "finished"):
         assert time.monotonic() < deadline
@@ -349,7 +351,9 @@ def test_read_only_applies_before_the_tier(auth_on: None, monkeypatch: pytest.Mo
 # --- ownership --------------------------------------------------------------------------
 
 
-def test_a_job_is_reached_only_by_its_owner_and_operators(people: People, client: TestClient) -> None:
+def test_a_job_is_reached_only_by_its_owner_and_operators(
+    people: People, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     graph = {"add": {"process_id": "add", "arguments": {"x": 1, "y": 2}, "result": True}}
     created = client.post("/jobs", json={"process": {"process_graph": graph}}, headers=people.mine)
     job_id = created.json()["id"]
@@ -358,7 +362,7 @@ def test_a_job_is_reached_only_by_its_owner_and_operators(people: People, client
         return job_id in {job["id"] for job in client.get("/jobs", headers=headers).json()["jobs"]}
 
     assert listed(people.mine) and not listed(people.other)
-    assert people.operator is None or listed(people.operator)
+    assert listed(people.operator)
     other = people.other
     for method, path in [
         ("GET", f"/jobs/{job_id}"),
@@ -368,8 +372,7 @@ def test_a_job_is_reached_only_by_its_owner_and_operators(people: People, client
         ("DELETE", f"/jobs/{job_id}"),
     ]:
         assert client.request(method, path, json={}, headers=other).status_code == 404, f"{method} {path}"
-    if people.operator is not None:
-        assert client.get(f"/jobs/{job_id}", headers=people.operator).status_code == 200
+    assert client.get(f"/jobs/{job_id}", headers=people.operator).status_code == 200
     assert client.delete(f"/jobs/{job_id}", headers=people.mine).status_code == 204
 
     # The route table cannot see a `dataset_id` inside the job body: publishing is refused at the write.
@@ -381,10 +384,34 @@ def test_a_job_is_reached_only_by_its_owner_and_operators(people: People, client
             "result": True,
         },
     }
-    mine = people.mine
-    job_id = client.post("/jobs", json={"process": {"process_graph": publishes}}, headers=mine).json()["id"]
-    assert _finished(client, job_id, mine) == "error"
-    assert "needs the operator tier" in (get_openeo_job_service().get_job_or_404(job_id).error_message or "")
+    # The job runs without a request, so its owner's tier comes from the configuration.
+    for caller, refused in ((people.mine, True), (people.operator, False)):
+        job_id = client.post("/jobs", json={"process": {"process_graph": publishes}}, headers=caller).json()["id"]
+        assert _finished(client, job_id, caller) == "error"  # adding two numbers makes no raster to publish
+        message = get_openeo_job_service().get_job_or_404(job_id).error_message or ""
+        assert ("needs the operator tier" in message) is refused, message
+
+    # A grant removed while the operator's jobs wait (at a restart) is gone when recovery runs them:
+    # ordinary work still runs, publishing is refused.
+    plain = {"add": {"process_id": "add", "arguments": {"x": 1, "y": 2}, "result": True}}
+    queued = []
+    for graph in (plain, publishes):
+        job_id = client.post("/jobs", json={"process": {"process_graph": graph}}, headers=people.operator).json()["id"]
+        store_update_job(job_id, lambda r: r.model_copy(update={"status": OpenEOJobStatus.QUEUED}))
+        queued.append(job_id)
+    granted = api_config.get_config()["authentication"]
+    revoked = {
+        **granted,
+        "tokens": [{**token, "tier": "authenticated"} for token in granted.get("tokens", [])],
+        "oidc": [{**provider, "operators": []} for provider in granted.get("oidc", [])],
+    }
+    monkeypatch.setitem(api_config.get_config(), "authentication", revoked)
+    service = get_openeo_job_service()
+    service.recover_pending_jobs()
+    assert [_finished(client, job_id, people.operator, start=False) for job_id in queued] == ["error", "error"]
+    # The plain job runs, and fails only because a number is no result a job can save.
+    assert "Unsupported result type" in (service.get_job_or_404(queued[0]).error_message or "")
+    assert "needs the operator tier" in (service.get_job_or_404(queued[1]).error_message or "")
 
 
 def test_a_stored_workflow_is_reached_only_by_its_owner_and_operators(people: People, client: TestClient) -> None:
@@ -395,7 +422,7 @@ def test_a_stored_workflow_is_reached_only_by_its_owner_and_operators(people: Pe
         response = client.get("/process_graphs", headers=headers)
         return response.status_code == 200 and "mine" in {item["id"] for item in response.json()["processes"]}
 
-    assert listed(people.mine) and (people.operator is None or listed(people.operator))
+    assert listed(people.mine) and listed(people.operator)
     assert not listed(people.other) and not listed({})
     other = people.other
     assert "aggregate_by_features" in {
@@ -415,7 +442,7 @@ def test_a_stored_workflow_is_reached_only_by_its_owner_and_operators(people: Pe
     # Taking a built-in id would replace it for every caller and pipeline.
     built_in = "/process_graphs/aggregate_by_features"
     assert client.put(built_in, json=graph, headers=people.mine).status_code == 403
-    assert client.delete("/process_graphs/mine", headers=people.operator or people.mine).status_code == 204
+    assert client.delete("/process_graphs/mine", headers=people.operator).status_code == 204
 
 
 def test_records_stored_with_authentication_off_are_operator_only(
@@ -643,6 +670,18 @@ def test_a_person_is_one_principal_by_web_sign_in_and_by_bearer_token(
     assert client.get("/me", headers=_bearer(provider.token("alice", aud="another-service"))).status_code == 401
     # Named tokens work beside the provider.
     assert client.get("/me", headers=_bearer(CLIENT_SECRET)).json()["user_id"] == "token:notebook"
+    # `operators` grants the operator tier, by session and by token alike. The grant is read from the
+    # configuration on every request, so once it is removed (at a restart) the session loses it.
+
+    def operates(headers: dict[str, str]) -> bool:
+        return client.get("/exports/x/jobs/y", headers=headers).status_code != 403
+
+    with_alice: dict[str, Any] = {"tokens": [notebook], "require_for_read": True, "openeo_client_id": "openeo"}
+    _configure_oidc(monkeypatch, **with_alice, operators=["sub-alice"])
+    assert operates(cookie) and operates(provider.bearer("alice")) and not operates(provider.bearer("bob"))
+    _configure_oidc(monkeypatch, **with_alice)
+    assert not operates(cookie) and not operates(provider.bearer("alice"))
+    assert client.get("/datasets", headers=cookie).status_code == 200
 
     # Refused: an expired token, one without a subject, and a forgery under the provider's key id.
     forged = provider.token("alice", key=RSAKey.generate_key(2048, parameters={"kid": "k1"}))

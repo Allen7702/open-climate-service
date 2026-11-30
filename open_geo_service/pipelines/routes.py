@@ -520,11 +520,6 @@ async def dry_run_pipeline(request: Request, pipeline_id: str) -> Response:
     return _done(request, f"/pipelines/{pipeline_id}#dry-run", lambda: json.loads(result.model_dump_json()))
 
 
-def _caller(request: Request) -> str | None:
-    """Who starts a run from this request, recorded on it for audit."""
-    return principal_of(request).owner_id
-
-
 def _start(pipeline_id: str, context: runner.RunContext) -> Any:
     try:
         return runner.run_pipeline(pipeline_id, context)[0]
@@ -546,7 +541,10 @@ async def run_pipeline(request: Request, pipeline_id: str) -> Response:
     _require_writable()
     _record_or_404(pipeline_id)
     body = await _interval(request, RunRequest)
-    context = runner.RunContext(intervals=[(body.start, body.end)], mode=body.mode, started_by=_caller(request))
+    caller = principal_of(request)  # recorded on the run for audit, with a person's name
+    context = runner.RunContext(
+        intervals=[(body.start, body.end)], mode=body.mode, started_by=caller.owner_id, started_by_name=caller.name
+    )
     run = _start(pipeline_id, context)
     return _started(request, pipeline_id, run)
 
@@ -577,10 +575,12 @@ def retry_pipeline_run(request: Request, pipeline_id: str, run_id: str) -> Respo
     previous = next((item for item in record.runs if run_id in (item.run_id, item.job_id)), None)
     if previous is None:
         raise HTTPException(status_code=404, detail=f"pipeline '{pipeline_id}' has no run '{run_id}'")
+    caller = principal_of(request)
     context = runner.RunContext(
         intervals=[(previous.start, previous.end)],
         trigger="retry",
-        started_by=_caller(request),
+        started_by=caller.owner_id,
+        started_by_name=caller.name,
         mode=previous.mode,
         retry_of=previous.run_id,
     )

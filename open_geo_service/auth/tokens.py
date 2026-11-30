@@ -50,6 +50,8 @@ class OidcProvider:
     openeo_client_id: str | None
     openeo_grant_types: tuple[str, ...]
     client_secret: str | None = field(default=None, repr=False)
+    operators: frozenset[str] = frozenset()
+    """The subjects at this issuer granted the operator tier (`person_tier`)."""
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,7 @@ class _OidcConfig(BaseModel):
     scopes: list[_Scope] = ["openid", "profile"]
     openeo_client_id: str | None = None
     openeo_grant_types: list[str] = ["authorization_code+pkce", "refresh_token"]
+    operators: list[Annotated[str, Field(min_length=1)]] = []
 
     @field_validator("issuer")
     @classmethod
@@ -251,18 +254,32 @@ def _providers(items: list[_OidcConfig]) -> tuple[OidcProvider, ...]:
                 openeo_client_id=item.openeo_client_id,
                 openeo_grant_types=tuple(item.openeo_grant_types),
                 client_secret=client_secret,
+                operators=frozenset(item.operators),
             )
         )
     return tuple(providers)
+
+
+def person_tier(issuer: str, subject: str, providers: tuple[OidcProvider, ...]) -> Tier | None:
+    """The tier of the person *subject* at *issuer*; None once no provider has the issuer.
+
+    The one place a person's tier is decided, read from the current settings for a request, a
+    session and a batch job alike: the operator tier for a subject a provider of that issuer lists
+    in `operators`, the authenticated tier otherwise.
+    """
+    matching = [provider for provider in providers if provider.issuer == issuer]
+    if not matching:
+        return None
+    return Tier.OPERATOR if any(subject in provider.operators for provider in matching) else Tier.AUTHENTICATED
 
 
 def owner_principal(owner: str | None) -> Principal | None:
     """The principal a recorded owner runs as when no request carries it, as a batch job does.
 
     None, which limits nothing, for work no client started (a pipeline run, a derived dataset
-    refresh) and while authentication is off. A person runs with the authenticated tier, as they do
-    in a request. An owner whose token or provider is no longer configured keeps its id and the
-    public tier, so it still reaches only its own records.
+    refresh) and while authentication is off. A person runs with the tier they would get in a
+    request (`person_tier`). An owner whose token or provider is no longer configured keeps its id
+    and the public tier, so it still reaches only its own records.
     """
     settings = access_settings()
     if owner is None or not settings.on:
@@ -270,8 +287,12 @@ def owner_principal(owner: str | None) -> Principal | None:
     for token in settings.tokens:
         if owner == f"token:{token.id}":
             return principal_for(token)
-    if any(owner.startswith(f"oidc:{provider.issuer}#") for provider in settings.providers):
-        return Principal(id=owner, tier=Tier.AUTHENTICATED)
+    if owner.startswith("oidc:"):
+        # An issuer has no fragment, so the first '#' ends it (`oidc.person_id`).
+        issuer, _, subject = owner.removeprefix("oidc:").partition("#")
+        tier = person_tier(issuer, subject, settings.providers)
+        if tier is not None:
+            return Principal(id=owner, tier=tier)
     return Principal(id=owner, tier=Tier.PUBLIC)
 
 

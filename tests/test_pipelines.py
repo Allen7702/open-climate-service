@@ -45,6 +45,7 @@ from open_geo_service.pipelines.schemas import (
     WorkflowReference,
 )
 from open_geo_service.shared import layout
+from tests.test_authentication import CLIENT_ID, ISSUER, FakeProvider
 
 from .conftest import MountedClientFactory, WebhookReceiver
 
@@ -2110,6 +2111,17 @@ def test_a_permanent_submission_failure_is_not_retried_and_can_run_again(
         == 1
     )
     assert (body["start"], body["end"]) == ("2025-01-01", "2025-01-31") and body["job_id"] != failed.job_id
+    # A person granted the operator tier can retry too, and the run names them.
+    api_config._cache["authentication"]["oidc"] = [  # type: ignore[index]
+        {"id": "idp", "issuer": ISSUER, "client_id": CLIENT_ID, "operators": ["sub-alice"]}
+    ]
+    provider = FakeProvider(monkeypatch)
+    by_alice = client.post(
+        f"/pipelines/rain-to-dhis2/runs/{failed.run_id}/retry",
+        headers={"Accept": "application/json", **provider.bearer("alice")},
+    ).json()
+    assert (by_alice["started_by"], by_alice["started_by_name"]) == (f"oidc:{ISSUER}#sub-alice", "alice")
+    assert "by alice" in client.get("/pipelines/rain-to-dhis2", headers={"Accept": "text/html", **operator}).text
 
 
 def test_delivery_hand_off_recovers_transient_failures_and_stops_on_permanent_ones(

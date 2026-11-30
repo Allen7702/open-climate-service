@@ -4,7 +4,7 @@ Open Geo Service is a resource server, not an identity provider (docs/authentica
 OIDC). It reads a provider's discovery document, checks each JWT against the keys the provider
 publishes, and maps the issuer and subject to the principal `oidc:<issuer>#<subject>`, the same
 whether the person arrives with a bearer token or signs in to the web interface. People get the
-authenticated tier; operators use named tokens until provider roles map to tiers (CLIM-1481).
+authenticated tier, or the operator tier where the provider's `operators` lists them (`person_tier`).
 Access tokens must be JWTs: a provider that issues opaque tokens is not supported.
 """
 
@@ -27,7 +27,7 @@ from joserfc import jwt
 from joserfc.errors import InvalidKeyIdError, JoseError
 from joserfc.jwk import KeySet
 
-from open_geo_service.auth.tokens import OidcProvider, Principal, Tier
+from open_geo_service.auth.tokens import OidcProvider, Principal, person_tier
 
 logger = logging.getLogger(__name__)
 
@@ -75,10 +75,11 @@ def person_id(issuer: str, subject: str) -> str:
 
 
 def principal_for_person(person: Person, providers: tuple[OidcProvider, ...]) -> Principal | None:
-    """The principal a person runs as, the authenticated tier; None once no provider has their issuer."""
-    if not any(provider.issuer == person.issuer for provider in providers):
+    """The principal a person runs as, at the tier `person_tier` gives; None once no provider has their issuer."""
+    tier = person_tier(person.issuer, person.subject, providers)
+    if tier is None:
         return None
-    return Principal(id=person_id(person.issuer, person.subject), tier=Tier.AUTHENTICATED, name=person.name)
+    return Principal(id=person_id(person.issuer, person.subject), tier=tier, name=person.name)
 
 
 # --- discovery and keys -------------------------------------------------------------------

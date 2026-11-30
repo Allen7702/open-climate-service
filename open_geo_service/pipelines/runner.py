@@ -205,6 +205,7 @@ class RunContext:
     intervals: list[tuple[str, str]]
     trigger: RunTrigger = "manual"
     started_by: str | None = None
+    started_by_name: str | None = None
     mode: Literal["dry_run", "live"] | None = None
     event_id: str | None = None
     event_time: str | None = None
@@ -314,6 +315,7 @@ def run_pipeline(pipeline_id: str, context: RunContext) -> list[PipelineRun]:
                 run_id=run_id,
                 trigger=context.trigger,
                 started_by=context.started_by,
+                started_by_name=context.started_by_name,
                 event_id=context.event_id,
                 retry_of=context.retry_of,
                 revision=record.revision,
@@ -1051,7 +1053,7 @@ def run_view(pipeline_id: str, run: PipelineRun, mount: str) -> PipelineRunView:
     """One run with its workflow and delivery jobs' current states: the one reading of its status.
 
     ``mount`` is the deployment's path prefix, so links lead into OGS behind a proxy too.
-    ``started_by`` is given only to an operator, the caller of the request being handled.
+    ``started_by`` and its name are given only to an operator, the caller of the request being handled.
     """
     from open_geo_service.openeo.jobs import store_get_job
 
@@ -1083,6 +1085,7 @@ def run_view(pipeline_id: str, run: PipelineRun, mount: str) -> PipelineRunView:
                 result = result or delivery_result(delivery)
                 delivery_error = delivery_error or (delivery.error.message if delivery.error else None)
     status = _run_status(run, job_status, result)
+    operator = current_viewer().tier is Tier.OPERATOR
     return PipelineRunView.model_validate(
         {
             **run.model_dump(exclude={"process", "idempotency_key", "delivery_status_url", "events"}),
@@ -1098,7 +1101,8 @@ def run_view(pipeline_id: str, run: PipelineRun, mount: str) -> PipelineRunView:
             "job_status": job_status,
             "job_error": job_error,
             # Audit data, for operators; whoever may read the run still sees its status.
-            "started_by": run.started_by if current_viewer().tier is Tier.OPERATOR else None,
+            "started_by": run.started_by if operator else None,
+            "started_by_name": run.started_by_name if operator else None,
         }
     )
 

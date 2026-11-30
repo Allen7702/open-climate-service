@@ -1,9 +1,10 @@
 # Authentication and authorization
 
-This note records how Open Geo Service authenticates callers and decides what they may do. The first three steps
-of the [order of delivery](#order-of-delivery) are in place: named tokens, tiers and the route
-table, web interface sign-in, and optional gating of reads, configured as described in
-[Authentication](instance_guide.md#authentication). The rest is design.
+This note records how Open Geo Service authenticates callers and decides what they may do. The first four steps
+of the [order of delivery](#order-of-delivery) are in place, with operator grants from the fifth:
+named tokens, tiers and the route table, web interface sign-in, optional gating of reads, and
+OIDC sign-in, configured as described in [Authentication](instance_guide.md#authentication). The
+rest is design.
 
 ## The principle
 
@@ -171,8 +172,11 @@ provider names its rule: RFC 9068 by default, or the shape Keycloak or DHIS2 2.4
 A person is the principal `oidc:<issuer>#<subject>`, the same whether they arrive with a bearer
 token or sign in to the web interface, where the authorization code flow with PKCE, tied to the
 browser that started it by a short-lived cookie, ends in the same session cookie as a token's
-sign-in. Every person gets the authenticated tier, in a request and in a batch job resumed without
-one; operators keep named tokens until step 5 maps provider roles to tiers. The id is opaque to
+sign-in. A person gets the authenticated tier, or the operator tier when the provider's
+`operators` lists their subject. The list is read at startup and checked on every request and
+whenever one of their batch jobs runs, so removing a subject takes effect at the next restart, for
+a job recovered then too. A provider's role or authority claims grant nothing: the DHIS2 2.43 tokens we
+tested carry none, and an explicit list is the simplest rule an operator can check. The id is opaque to
 callers; CHAP should agree on the same form before either service stores OIDC owners.
 
 | Deployment | Identity |
@@ -192,8 +196,8 @@ openEO client cannot sign in against it with the device flow; scripts keep using
 a provider with the device flow.
 
 DHIS2 is an identity source, never a dependency. Open Geo Service runs without DHIS2, and signing in through
-DHIS2 never implies the right to operate the service. A DHIS2 role grants an Open Geo Service tier only through an
-explicit mapping.
+DHIS2 never implies the right to operate the service: the operator tier comes only from the
+provider's `operators` list.
 
 ## Apps inside DHIS2
 
@@ -229,9 +233,9 @@ off, have none, and only operators reach them. `GET /me` reports the caller.
 Pipeline runs, delivery records and dataset updates are reached only with the operator tier, so
 ownership does not limit them. A run records who started it, as `started_by`: the caller of a run
 by hand or a retry, or `service:pipeline-runner` for a dataset update. Only operators see it; a
-run's status stays readable wherever reads are. How it authenticated and, where there is one,
-the acting person will follow for audit. Runs get an owner once people can start them, with
-roles mapped to tiers (CLIM-1481).
+run's status stays readable wherever reads are. A person who starts a run is recorded by name
+too, as `started_by_name`, which the runs table shows. How a caller authenticated will follow for
+audit.
 
 The scheduler and the pipeline runner act as service principals, so an unattended delivery is as
 attributable as one started by hand. The credentials Open Geo Service uses for upstream sources and DHIS2
@@ -262,14 +266,14 @@ Each step ships on its own and is useful alone; no later step redoes an earlier 
 4. OIDC and per-person ownership. Signing in through the provider and validating its tokens
    use an established library, such as Authlib, rather than code of our own; the session
    handling from step 2 is reconsidered then, to keep one mechanism.
-5. Role mapping and quotas.
+5. Operator grants for people, then per-principal quotas (CLIM-2074).
 6. Per-dataset access with signed links.
 7. DHIS2 routes, for the operations the first DHIS2 app names.
 
 ## Open questions
 
-- Which claim or mapping grants the operator tier to a person, and who administers it on a
-  country instance.
+- Whether a provider's role or authority claims should grant the operator tier too, once a
+  deployment's provider carries them.
 - Which DHIS2 versions the target countries run.
 - For routes: whether DHIS2 replaces an `X-Forwarded-User` header the client sent, and which
   request headers, such as `Range`, reach Open Geo Service.

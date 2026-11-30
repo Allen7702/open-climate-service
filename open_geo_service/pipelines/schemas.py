@@ -186,6 +186,10 @@ STARTED_BY = (
     "`service:pipeline-runner` for a dataset update; none while authentication is off. "
     "Shown only to operators."
 )
+STARTED_BY_NAME = (
+    "The name of the person in `started_by`, as their provider gave it when the run started; none for "
+    "a token or a service. Shown only to operators."
+)
 
 
 class PipelineRun(BaseModel):
@@ -217,6 +221,7 @@ class PipelineRun(BaseModel):
     run_id: str
     trigger: RunTrigger = "manual"
     started_by: str | None = Field(default=None, description=STARTED_BY)
+    started_by_name: str | None = Field(default=None, description=STARTED_BY_NAME)
     event_id: str | None = None
     retry_of: str | None = None
     revision: int = 1
@@ -301,6 +306,7 @@ class PipelineRunView(BaseModel):
     links: RunLinks
     trigger: RunTrigger
     started_by: str | None = Field(default=None, description=STARTED_BY)
+    started_by_name: str | None = Field(default=None, description=STARTED_BY_NAME)
     event_id: str | None = Field(default=None, description="The dataset update that started the run.")
     retry_of: str | None = None
     revision: int = Field(description="The pipeline revision the run used.")
