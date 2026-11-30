@@ -13,6 +13,7 @@ import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
 
+from open_geo_service import storage
 from open_geo_service.data_registry.services import datasets as registry_datasets
 from open_geo_service.features import templates as feature_templates
 from open_geo_service.ingestions.schemas import ArtifactProvenance
@@ -172,8 +173,7 @@ def test_the_stac_collection_describes_the_table_and_meets_the_portolan_schema(
     assert data["href"] == f"./{Path(record.asset_paths[0]).name}", "the file beside the collection"
     assert data["roles"] == ["data"]
     assert data["description"]
-    path = Path(record.asset_paths[0])
-    assert data["file:size"] == path.stat().st_size
+    assert data["file:size"] == storage.size(record.asset_paths[0])
     assert data["file:checksum"].startswith("1220")
 
     links = collection["links"]

@@ -522,7 +522,9 @@ def test_zarr_route_keeps_an_icechunk_store_open_and_follows_new_commits(
     opens: list[object] = []
     sessions: list[object] = []
     open_repository, open_session = icechunk.Repository.open, icechunk.Repository.readonly_session
-    monkeypatch.setattr(icechunk.Repository, "open", lambda storage: opens.append(storage) or open_repository(storage))
+    monkeypatch.setattr(
+        icechunk.Repository, "open", lambda storage, *args: opens.append(storage) or open_repository(storage, *args)
+    )
     monkeypatch.setattr(
         icechunk.Repository,
         "readonly_session",
@@ -557,10 +559,10 @@ def test_parallel_first_chunk_requests_open_a_store_once(tmp_path: Path, monkeyp
     sessions: list[object] = []
     open_repository, open_session = icechunk.Repository.open, icechunk.Repository.readonly_session
 
-    def slow_open(storage: object) -> icechunk.Repository:
+    def slow_open(storage: object, *args: object) -> icechunk.Repository:
         opens.append(storage)
         time.sleep(0.05)  # Long enough for every request to reach the cache before the first open ends.
-        return open_repository(storage)  # type: ignore[arg-type]
+        return open_repository(storage, *args)  # type: ignore[arg-type]
 
     monkeypatch.setattr(icechunk.Repository, "open", slow_open)
     monkeypatch.setattr(

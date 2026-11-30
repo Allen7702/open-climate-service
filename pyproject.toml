@@ -206,7 +206,10 @@ docstring-code-line-length = "dynamic"
 # Integration tests fetch from real data sources, so a plain run leaves them out; a later
 # `-m integration` replaces this selection (see `make test-integration`).
 addopts = "-m 'not integration'"
-markers = ["integration: fetches from a real data source; run with `make test-integration`"]
+markers = [
+    "integration: fetches from a real data source; run with `make test-integration`",
+    "local_storage_only: runs on the local disk only, not with `catalog/` in an S3 bucket (`storage_backend`)",
+]
 
 [tool.mypy]
 python_version = "3.12"
@@ -265,4 +268,5 @@ dev = [
     "types-jsonschema>=4.23",
     "types-shapely>=2.1,<3",
     "watchfiles>=1.2.0",
+    "testcontainers>=4.8",
 ]

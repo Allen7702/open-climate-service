@@ -65,7 +65,7 @@ def _write() -> None:
 class _CatalogSink:
     """Applies the writer's plan through the object interface, under `catalog/`, leaving unchanged documents."""
 
-    def __init__(self, objects: storage.Objects) -> None:
+    def __init__(self, objects: storage.ObjectStore) -> None:
         self._objects = objects
         self._prefix = f"{layout.CATALOG}/"
 

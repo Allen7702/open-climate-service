@@ -63,6 +63,39 @@ data/
   records, never the folder, and `/stac` serves no file in the folder of a dataset not
   published (see below).
 
+## In an S3 bucket
+
+`catalog/` can be in an S3-compatible bucket instead of the data folder, set with a `storage`
+block in `geoservice.yaml`. Only `catalog/` moves: the records, job state, `tmp/`, the download
+cache and the writer lease stay in `data_dir` on the writer's disk, so `data_dir` is still
+required. Without the block, `catalog/` is in `data_dir` as above.
+
+```yaml
+storage:
+  backend: s3
+  bucket: geoservice
+  prefix: sierra-leone          # optional: catalog/ is then <bucket>/<prefix>/catalog/
+  endpoint: https://s3.example.org   # optional; AWS S3 without it
+  region: eu-west-1
+  access_key_id: ${S3_ACCESS_KEY_ID}       # optional; without both, the AWS_* environment
+  secret_access_key: ${S3_SECRET_ACCESS_KEY}   # variables or the machine's role
+  connect_timeout_seconds: 5    # the defaults
+  timeout_seconds: 30
+  retries: 3
+```
+
+The layout in the bucket is the same as on disk. Data files, derived files and Icechunk stores
+are written and read through the same storage package, with the same timeouts and retries for
+every client, so an unreachable bucket fails a write within seconds. A file written in `tmp/`
+is uploaded, in parts when it is large, and appears in the bucket only whole. A create-only
+write is decided by the bucket's conditional write, which the server has to support: RustFS,
+which the tests run against, does. GeoService still serves `/stac`, `/zarr`, `/icechunk` and
+the file downloads from the bucket.
+
+Not yet on a bucket: one writer across machines, as the writer lease is a file lock on the
+writer's disk (CLIM-2062), and `migrate_layout`, which moves a local data folder only. The
+tests run against RustFS in Docker when Docker is running, and are skipped otherwise.
+
 ## Records and the catalog
 
 The dataset records decide what GeoService advertises. The STAC catalog in `catalog/` is a view

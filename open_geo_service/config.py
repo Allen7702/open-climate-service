@@ -219,6 +219,17 @@ def get_data_root() -> Path:
     return xdg_data / "geoservice"
 
 
+def get_storage() -> dict[str, Any]:
+    """Return the `storage` block of GEOSERVICE_CONFIG, empty when there is none (the local backend).
+
+    `storage.backend` reads it; see docs/data_folder_layout.md for its keys.
+    """
+    raw = get_config().get("storage") or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"storage in GEOSERVICE_CONFIG must be a mapping, got {type(raw).__name__}")
+    return raw
+
+
 def get_utc_offset_hours() -> float:
     """Return the UTC offset in hours for daily period boundaries, defaulting to 0 (UTC).
 

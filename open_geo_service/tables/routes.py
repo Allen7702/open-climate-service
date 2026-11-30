@@ -63,7 +63,7 @@ def get_table_rows(
 # HEAD as well, for a client that sizes the file before reading ranges of it. Kept out of the
 # OpenAPI schema so the operation is listed once.
 @router.head("/{dataset_id}/data.parquet", response_class=FileResponse, include_in_schema=False)
-def download_table(dataset_id: str) -> FileResponse:
+def download_table(dataset_id: str) -> Response:
     """Serve the Parquet file holding a published table dataset's current values.
 
     The `data` asset of its STAC collection: the one file the store keeps, as the record names it.

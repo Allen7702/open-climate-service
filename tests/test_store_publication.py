@@ -7,6 +7,7 @@ a real store through ``create_artifact`` and read it the way a reader does.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import time
@@ -68,7 +69,8 @@ def _use_pyramids(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+def store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, storage_backend: str) -> dict[str, Any]:
+    """A raster dataset's store, on the local disk and again in an S3 bucket."""
     monkeypatch.setattr(api_config, "get_data_root", lambda: tmp_path)
     monkeypatch.setattr(services, "ARTIFACTS_DIR", tmp_path / "artifacts")
     monkeypatch.setattr(services, "ARTIFACTS_INDEX_PATH", tmp_path / "artifacts" / "records.json")
@@ -121,7 +123,13 @@ def _read(path: Path) -> tuple[int, float]:
 
 
 def _repo(path: Path) -> Any:
-    return icechunk.Repository.open(icechunk.local_filesystem_storage(str(path)))
+    return storage.open_repository(path)
+
+
+def _beside(path: Path) -> list[str]:
+    """The names of the files and folders in the folder holding *path*, on either backend."""
+    folder = path.parent
+    return sorted(found.name for found in [*storage.files(folder, ""), *storage.folders(folder)])
 
 
 def _branches(path: Path) -> set[str]:
@@ -138,9 +146,15 @@ def test_an_overwrite_moves_readers_to_the_new_version_in_one_step(
 ) -> None:
     if pyramid:
         _use_pyramids(monkeypatch)
-    _ingest(store, overwrite=False, publish=True)
+    published = _ingest(store, overwrite=False, publish=True)
     before = _published(store["path"])
     reader = open_icechunk_dataset(store["path"])
+    # Served over HTTP from either backend: the store as Zarr, and its own files with ranges.
+    client, dataset_id = TestClient(app), managed_dataset_id_for(published)
+    assert client.get(f"/zarr/{dataset_id}/zarr.json").status_code == 200
+    repo = client.get(f"/icechunk/{dataset_id}/repo")
+    ranged = client.get(f"/icechunk/{dataset_id}/repo", headers={"Range": "bytes=0-3"})
+    assert (repo.status_code, ranged.status_code, ranged.content) == (200, 206, repo.content[:4])
 
     store["plugin"] = _ValuePlugin(2.0)
     replaced = _ingest(store, overwrite=True)
@@ -150,7 +164,7 @@ def test_an_overwrite_moves_readers_to_the_new_version_in_one_step(
     reader.close()
     assert _branches(store["path"]) == {"main", "ingest"}
     # Nothing beside the store but the note that unreachable data is due for collection.
-    assert [p.name for p in store["path"].parent.iterdir()] == ["tg.icechunk"]
+    assert _beside(store["path"]) == ["tg.icechunk"]
     assert services._collection_marker(store["path"]).exists()
 
     # The replaced version is kept for the retention period, so the dataset can be rolled back.
@@ -236,6 +250,7 @@ def test_retention_zero_keeps_only_the_current_version(store: dict[str, Any], mo
     assert overwritten.size_bytes == services.stored_bytes(store["path"])
 
 
+@pytest.mark.local_storage_only  # migrate_layout moves a local data folder once
 def test_main_decides_what_readers_see(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     _use_pyramids(monkeypatch)  # so a sync's normalization is a step of its own to fold in
     unpublished = _ingest(store, overwrite=False, end=DAYS[1])
@@ -304,6 +319,7 @@ def _old_layout(path: Path, published: str | None) -> None:
     repo.delete_branch("ingest")
 
 
+@pytest.mark.local_storage_only  # migrate_layout moves a local data folder once
 def test_a_store_published_before_either_branch_stays_a_rollback_target(store: dict[str, Any]) -> None:
     _ingest(store, overwrite=False, end=DAYS[1], publish=True)
     _repo(store["path"]).writable_session("ingest").commit("not marked complete", allow_empty=True)
@@ -318,6 +334,7 @@ def test_a_store_published_before_either_branch_stays_a_rollback_target(store: d
     assert _published(store["path"]) == served
 
 
+@pytest.mark.local_storage_only  # migrate_layout moves a local data folder once
 @pytest.mark.parametrize("was_published", [False, True], ids=["never published", "published"])
 def test_a_move_to_the_current_layout_that_stopped_part_way_is_finished_by_the_next_run(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, was_published: bool
@@ -353,6 +370,7 @@ def test_a_move_to_the_current_layout_that_stopped_part_way_is_finished_by_the_n
     assert (record.publication.status == PublicationStatus.PUBLISHED) == was_published
 
 
+@pytest.mark.local_storage_only  # migrate_layout moves a local data folder once
 def test_startup_brings_branch_and_record_into_step(store: dict[str, Any]) -> None:
     # A store from before the write branch, published, with a sync that failed part way on top:
     # the migration gives the write branch what `main` held, and `main` what `published` held.
@@ -452,7 +470,7 @@ def test_a_failed_sync_that_rebuilt_the_store_resets_the_write_branch(
         _ingest(store, overwrite=False)
 
     assert _read(store["path"]) == (2, 1.0)
-    repo = icechunk.Repository.open(icechunk.local_filesystem_storage(str(store["path"])))
+    repo = storage.open_repository(store["path"])
     assert "multiscales" not in zarr.open_group(repo.readonly_session("ingest").store, mode="r").attrs, "still flat"
     assert _branches(store["path"]) == {"main", "ingest"}
 
@@ -499,7 +517,7 @@ def test_cleanup_removes_a_branch_left_undeleted_but_keeps_the_one_a_failed_roll
     assert _read(store["path"]) == (3, 3.0), "the write branch stayed on the attempt"
     services.clean_up_interrupted_ingest(store["path"])
     services.clean_up_interrupted_ingests()
-    repo = icechunk.Repository.open(icechunk.local_filesystem_storage(str(store["path"])))
+    repo = storage.open_repository(store["path"])
     reset(repo, "ingest", repo.lookup_branch(kept))
     assert _read(store["path"]) == (3, 2.0)
 
@@ -511,11 +529,16 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
+import json
+
+from open_geo_service import config
 from open_geo_service.data_manager.services import downloader
 from open_geo_service.ingestions import services
 from open_geo_service.streaming import BaseDatasetPlugin, normalize_period
 
-store, artifacts, marker = (Path(arg) for arg in sys.argv[1:4])
+store, artifacts, marker, data_root = (Path(arg) for arg in sys.argv[1:5])
+config.get_data_root = lambda: data_root
+config.get_storage = lambda: json.loads(sys.argv[5])
 
 
 class Plugin(BaseDatasetPlugin):
@@ -555,7 +578,13 @@ def test_a_killed_overwrite_leaves_the_store_readable(
     marker = tmp_path / "fetching"
     writer_lease.release_all()  # the overwrite runs in another process, which must be the writer
     process = subprocess.Popen(
-        [sys.executable, "-c", _KILLED_OVERWRITE, str(store["path"]), str(tmp_path / "artifacts"), str(marker)]
+        [
+            sys.executable,
+            "-c",
+            _KILLED_OVERWRITE,
+            *(str(path) for path in (store["path"], tmp_path / "artifacts", marker, tmp_path)),
+            json.dumps(api_config.get_storage()),
+        ]
     )
     try:
         deadline = time.monotonic() + 60
@@ -586,7 +615,7 @@ def test_a_killed_overwrite_leaves_the_store_readable(
     _ingest(store, overwrite=True)
     assert _read(store["path"]) == (3, 2.0)
     # The collection marker and staging files live outside the dataset's folder.
-    assert [path.name for path in store["path"].parent.iterdir()] == ["tg.icechunk"]
+    assert _beside(store["path"]) == ["tg.icechunk"]
 
 
 def _raise(*args: object, **kwargs: object) -> Any:

@@ -199,7 +199,7 @@ def get_dataset(dataset_id: str, request: Request, response: Response) -> Datase
 
 @datasets_router.get("/{dataset_id}/thumbnail.png", response_class=FileResponse)
 @datasets_router.head("/{dataset_id}/thumbnail.png", response_class=FileResponse, include_in_schema=False)
-def get_dataset_thumbnail(dataset_id: str) -> FileResponse:
+def get_dataset_thumbnail(dataset_id: str) -> Response:
     """Serve a dataset's thumbnail, the image its STAC collection points at.
 
     404 only when no thumbnail has ever been produced: a dataset not yet ingested, or a first
@@ -228,7 +228,7 @@ def get_canonical_zarr_store_file(
 
 @icechunk_router.get("/{dataset_id}/{file_path:path}", response_model=None)
 @icechunk_router.head("/{dataset_id}/{file_path:path}", response_model=None, include_in_schema=False)
-def serve_icechunk_store_file(dataset_id: str, file_path: str) -> FileResponse:
+def serve_icechunk_store_file(dataset_id: str, file_path: str) -> Response:
     """Serve a raw Icechunk store file for native SDK access.
 
     Enables clients to open the store directly with::

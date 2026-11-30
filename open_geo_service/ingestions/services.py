@@ -18,7 +18,7 @@ from typing import Any, Protocol, TypeVar, cast
 from uuid import uuid4
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.responses import Response
 from zarr.abc.store import ByteRequest, RangeByteRequest
@@ -2456,7 +2456,7 @@ IMMUTABLE_ICECHUNK_FOLDERS = frozenset({"chunks", "manifests", "snapshots", "tra
 IMMUTABLE_CACHE = "max-age=31536000, immutable"
 
 
-def serve_icechunk_file(dataset_id: str, file_path: str) -> FileResponse:
+def serve_icechunk_file(dataset_id: str, file_path: str) -> Response:
     """Serve a raw Icechunk store file for native SDK access via icechunk.http_storage()."""
     artifact = _get_latest_published_icechunk_artifact(dataset_id)
     # Normalised as written rather than resolved, so a linked folder of `catalog/` is served.

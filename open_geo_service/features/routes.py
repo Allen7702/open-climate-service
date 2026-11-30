@@ -1,7 +1,7 @@
 """FastAPI routes for registered feature collections."""
 
 from fastapi import APIRouter, Header, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from open_geo_service import storage
 from open_geo_service.features import services
@@ -80,7 +80,7 @@ def refresh_feature_collection(
 # HEAD as well, for a client that sizes the file before reading ranges of it. Kept out of the
 # OpenAPI schema so the operation is listed once.
 @router.head("/{collection_id}/data.parquet", response_class=FileResponse, include_in_schema=False)
-def download_feature_collection(collection_id: str) -> FileResponse:
+def download_feature_collection(collection_id: str) -> Response:
     """Serve the GeoParquet a published collection is stored as.
 
     The href its STAC collection advertises as the `data` asset, so a client that reads the
@@ -97,7 +97,7 @@ def download_feature_collection(collection_id: str) -> FileResponse:
 # HEAD as well, for a client that sizes the archive before reading ranges of it. Kept out of the
 # OpenAPI schema so the operation is listed once.
 @router.head("/{collection_id}/data.pmtiles", response_class=FileResponse, include_in_schema=False)
-def download_feature_tiles(collection_id: str) -> FileResponse:
+def download_feature_tiles(collection_id: str) -> Response:
     """Serve the PMTiles archive the map viewer draws a published collection from.
 
     Range requests are answered by `FileResponse`, which is all a PMTiles reader needs: it

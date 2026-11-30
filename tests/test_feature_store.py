@@ -9,10 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import geopandas as gpd
+import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
 
 from open_geo_service import config as api_config
+from open_geo_service import storage
 from open_geo_service.features import services as feature_services
 from open_geo_service.features import store
 from open_geo_service.ingestions import services as ingestion_services
@@ -56,7 +59,7 @@ def _collection(*features: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
-def feature_store_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+def feature_store_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, storage_backend: str) -> Path:
     """Point the store at a temporary directory, and keep records out of the real index."""
     root = tmp_path / "catalog" / "vectors"
     monkeypatch.setattr(api_config, "get_data_root", lambda: tmp_path)
@@ -224,7 +227,7 @@ def test_a_collection_may_carry_its_features_in_any_sequence(members: Any) -> No
     )
 
     assert count == 2
-    assert path.is_file()
+    assert storage.exists(path)
 
 
 # --- the store ----------------------------------------------------------------------------
@@ -241,7 +244,7 @@ def test_a_write_never_touches_the_file_the_current_record_names() -> None:
     """
     first = _register()
     first_path = Path(str(first.path))
-    first_bytes = first_path.read_bytes()
+    first_bytes = storage.read(first_path)
 
     store.write_feature_collection(
         dataset_id="districts",
@@ -249,8 +252,8 @@ def test_a_write_never_touches_the_file_the_current_record_names() -> None:
         id_property="orgUnitCode",
     )
 
-    assert first_path.is_file()
-    assert first_path.read_bytes() == first_bytes
+    assert storage.exists(first_path)
+    assert storage.read(first_path) == first_bytes
 
 
 def test_a_refresh_switches_the_record_to_the_new_file_and_keeps_the_old_one_reachable() -> None:
@@ -273,8 +276,8 @@ def test_a_refresh_switches_the_record_to_the_new_file_and_keeps_the_old_one_rea
 
     assert second.artifact_id == first.artifact_id
     assert Path(str(second.path)) != first_path
-    assert first_path.is_file(), "a file must survive the refresh cycle in which it is superseded"
-    assert Path(str(second.path)).is_file()
+    assert storage.exists(first_path), "a file must survive the refresh cycle in which it is superseded"
+    assert storage.exists(Path(str(second.path)))
 
 
 def test_a_reader_that_resolved_the_old_record_can_still_open_its_file_after_a_refresh() -> None:
@@ -302,9 +305,19 @@ def test_a_reader_that_resolved_the_old_record_can_still_open_its_file_after_a_r
 
 
 def _age(path: Path, seconds: float) -> None:
-    """Make *path* look written *seconds* ago."""
-    then = time.time() - seconds
-    os.utime(path, (then, then))
+    """Make *path* look written *seconds* ago; a bucket sets its own times, so there it stays as written."""
+    if storage.backend_settings() is None:
+        then = time.time() - seconds
+        os.utime(path, (then, then))
+
+
+def _frame(path: Path | str) -> gpd.GeoDataFrame:
+    """The features stored at *path*, on either backend."""
+    return gpd.read_parquet(storage.key(path), filesystem=storage.parquet_filesystem())
+
+
+def _parquet(path: Path | str) -> pq.ParquetFile:
+    return pq.ParquetFile(storage.key(path), filesystem=storage.parquet_filesystem())
 
 
 def test_a_replaced_file_stays_for_the_grace_period_whatever_the_file_times(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -319,7 +332,7 @@ def test_a_replaced_file_stays_for_the_grace_period_whatever_the_file_times(monk
     third = Path(
         str(feature_services.refresh_feature_collection(template=DISTRICTS_TEMPLATE, features=_collection()).path)
     )
-    assert first.is_file() and second.is_file(), "both replaced less than the grace period ago"
+    assert storage.exists(first) and storage.exists(second), "both replaced less than the grace period ago"
 
     monkeypatch.setattr(versions, "SUPERSEDED_FILE_GRACE_SECONDS", 0)
     _age(third, 2000)
@@ -341,7 +354,7 @@ def test_a_file_a_killed_refresh_left_is_removed_by_the_next_refresh_whatever_it
     feature_services.refresh_feature_collection(
         template=DISTRICTS_TEMPLATE, features=_collection(WEST, EAST, _box("SL-N", -12.5, 8.5, -11.5, 9.5))
     )
-    assert not orphan.exists()
+    assert not storage.exists(orphan)
     assert len(store.read_feature_collection(current)) == 2, "a reader holding the replaced record can still read it"
     feature_services.refresh_feature_collection(template=DISTRICTS_TEMPLATE, features=_collection())
 
@@ -382,7 +395,7 @@ def test_a_rolled_back_refresh_keeps_the_restored_file_for_the_grace_period_afte
     feature_services.refresh_feature_collection(template=DISTRICTS_TEMPLATE, features=_collection())
 
     assert len(store.read_feature_collection(first)) == 2, "a reader holding the restored record can still read it"
-    assert not failed.exists()
+    assert not storage.exists(failed)
 
 
 def _raise_publication_failed(_artifact_id: str) -> ArtifactRecord:
@@ -406,12 +419,11 @@ def test_a_reader_that_pauses_past_the_grace_period_can_still_lose_its_file(
 
 def test_the_stored_file_carries_the_identifier_column_the_record_names() -> None:
     """The one loss that raises nothing later: a record naming an id_property no read can find."""
-    import geopandas as gpd
 
     record = _register()
 
     assert record.features is not None
-    assert record.features.id_property in gpd.read_parquet(str(record.path)).columns
+    assert record.features.id_property in _frame(str(record.path)).columns
 
 
 def test_a_write_refuses_when_the_identifier_column_would_not_survive(
@@ -509,11 +521,9 @@ def test_the_written_file_carries_the_covering_bbox_a_pushdown_needs() -> None:
     """
     import json
 
-    import pyarrow.parquet as pq
-
     record = _register()
 
-    metadata = pq.read_schema(str(record.path)).metadata or {}
+    metadata = _parquet(str(record.path)).schema_arrow.metadata or {}
     geo = json.loads(metadata[b"geo"].decode("utf-8"))
     column = geo["columns"][geo["primary_column"]]
 
@@ -534,9 +544,8 @@ def _grid(size: int) -> dict[str, Any]:
 
 def _row_group_bounds(path: Path) -> list[tuple[float, float, float, float]]:
     """Each row group's extent, from the bbox covering column's statistics alone."""
-    import pyarrow.parquet as pq
 
-    metadata = pq.ParquetFile(str(path)).metadata
+    metadata = _parquet(path).metadata
     names = [metadata.schema.column(i).path for i in range(metadata.num_columns)]
     bounds = []
     for group in range(metadata.num_row_groups):
@@ -565,17 +574,16 @@ def test_rows_are_stored_in_spatial_order_so_each_row_group_covers_a_small_area(
 def test_row_groups_are_bounded_zstd_compressed_and_no_index_column_is_written(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import pyarrow.parquet as pq
 
     monkeypatch.setattr(store, "ROW_GROUP_SIZE", 5)
 
     record = _register(features=_grid(4))
 
-    metadata = pq.ParquetFile(str(record.path)).metadata
+    metadata = _parquet(str(record.path)).metadata
     assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == [5, 5, 5, 1]
     assert {metadata.row_group(0).column(i).compression for i in range(metadata.num_columns)} == {"ZSTD"}
     # Sorting permutes the index; it must not travel into the file as a column of its own.
-    assert not [name for name in pq.read_schema(str(record.path)).names if name.startswith("__index")]
+    assert not [name for name in _parquet(str(record.path)).schema_arrow.names if name.startswith("__index")]
     assert store.read_feature_collection(record)["orgUnitCode"].is_unique
 
 
@@ -727,7 +735,7 @@ def test_a_collection_id_cannot_escape_the_store_directory(dataset_id: str) -> N
 
 def test_reading_a_record_whose_file_is_gone_says_so(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     record = _register()
-    Path(str(record.path)).unlink()
+    storage.remove(Path(str(record.path)))
 
     with pytest.raises(ValueError, match="no file is there"):
         store.read_feature_collection(record)
@@ -782,7 +790,6 @@ def test_a_refresh_writes_and_registers_through_one_door() -> None:
 )
 def test_a_refresh_refuses_bad_features_before_writing_anything(geometry: object) -> None:
     """The write's refusals fire before the backup copy, so the previous collection is untouched."""
-    import geopandas as gpd
 
     feature_services.refresh_feature_collection(template=DISTRICTS_TEMPLATE, features=_collection())
 
@@ -791,7 +798,7 @@ def test_a_refresh_refuses_bad_features_before_writing_anything(geometry: object
         feature_services.refresh_feature_collection(template=DISTRICTS_TEMPLATE, features=bad)
 
     assert len(_collection_files()) == 1, "the superseded version is removed once the record is durable"
-    assert len(gpd.read_parquet(_current_file())) == 2
+    assert len(_frame(_current_file())) == 2
 
 
 def test_a_failed_registration_leaves_the_previous_collection_in_place(
@@ -802,7 +809,6 @@ def test_a_failed_registration_leaves_the_previous_collection_in_place(
     The record stays valid and the file stays present, so `feature_count`, `extent` and `crs`
     all describe bytes that are gone.
     """
-    import geopandas as gpd
 
     first = feature_services.refresh_feature_collection(template=DISTRICTS_TEMPLATE, features=_collection())
     grown = _collection(WEST, EAST, _box("SL-N", -12.5, 8.5, -11.5, 9.5))
@@ -815,7 +821,7 @@ def test_a_failed_registration_leaves_the_previous_collection_in_place(
     with pytest.raises(RuntimeError, match="unwritable"):
         feature_services.refresh_feature_collection(template=DISTRICTS_TEMPLATE, features=grown)
 
-    stored = gpd.read_parquet(str(_current_file()))
+    stored = _frame(_current_file())
     assert len(stored) == 2, "the file must still be the one the surviving record describes"
     assert first.features is not None
     assert first.features.feature_count == len(stored)
@@ -843,14 +849,13 @@ def test_a_failed_first_registration_keeps_rather_than_deletes_the_unregistered_
     # period removes it.
     monkeypatch.setattr(versions, "SUPERSEDED_FILE_GRACE_SECONDS", 0)
     feature_services.refresh_feature_collection(template=DISTRICTS_TEMPLATE, features=_collection())
-    assert abandoned.exists(), "a reader may have resolved it before its record was removed"
+    assert storage.exists(abandoned), "a reader may have resolved it before its record was removed"
     feature_services.refresh_feature_collection(template=DISTRICTS_TEMPLATE, features=_collection())
 
-    assert not abandoned.exists()
+    assert not storage.exists(abandoned)
 
 
 def test_publication_failure_restores_the_previous_file_and_record(monkeypatch: pytest.MonkeyPatch) -> None:
-    import geopandas as gpd
 
     first = feature_services.refresh_feature_collection(
         template=DISTRICTS_TEMPLATE, features=_collection(), publish=False
@@ -869,7 +874,7 @@ def test_publication_failure_restores_the_previous_file_and_record(monkeypatch: 
 
     (restored,) = ingestion_services._load_records()
     assert restored.model_copy(update={"replaced_files": []}) == first
-    assert len(gpd.read_parquet(_current_file())) == 2
+    assert len(_frame(_current_file())) == 2
     # The record that briefly named the "grown" file is durable before publication is attempted
     # (register_artifact_record upserts, then publishes), so a caller could have resolved it in
     # that window and be holding its path. Keeping rather than deleting is what keeps that
@@ -952,8 +957,6 @@ def test_concurrent_refreshes_leave_the_file_and_its_record_agreeing() -> None:
     """The end state both reviewers care about: the record describes the bytes on disk."""
     import threading
 
-    import geopandas as gpd
-
     small = _collection()
     large = _collection(WEST, EAST, _box("SL-N", -12.5, 8.5, -11.5, 9.5))
     errors: list[BaseException] = []
@@ -973,7 +976,7 @@ def test_concurrent_refreshes_leave_the_file_and_its_record_agreeing() -> None:
     assert errors == []
     records = [r for r in ingestion_services._load_records() if r.features is not None]
     assert len(records) == 1
-    stored = gpd.read_parquet(str(_current_file()))
+    stored = _frame(_current_file())
     assert records[0].features is not None
     assert records[0].features.feature_count == len(stored)
 
@@ -1301,4 +1304,4 @@ def test_refresh_rejects_padded_id_property_before_writing(
     with pytest.raises(ValueError, match="leading or trailing whitespace"):
         feature_services.refresh_feature_collection(template=template, features=_collection())
 
-    assert list(feature_store_root.rglob("*.parquet")) == []
+    assert [found for found in storage.scan(feature_store_root) if found.key.endswith(".parquet")] == []

@@ -4,6 +4,8 @@ import os
 import shutil
 import socket
 import tempfile
+import time
+import uuid
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
@@ -206,6 +208,87 @@ def _catalog_caught_up() -> Generator[None]:
     """Forget a failed catalog rewrite, which would keep later tests' replaced files."""
     yield
     catalog_files._behind.clear()
+
+
+RUSTFS_IMAGE = "rustfs/rustfs:1.0.7"
+"""The S3-compatible server the S3 backend is tested against, chosen by its conditional writes (CLIM-1331)."""
+
+_RUSTFS_KEY, _RUSTFS_SECRET, _RUSTFS_BUCKET = "geoservice", "geoservice-secret", "geoservice-test"
+
+
+@pytest.fixture(scope="session")
+def rustfs() -> Generator[str]:
+    """The endpoint of a RustFS server in Docker with an empty test bucket; skipped without Docker."""
+    import docker
+    import pyarrow.fs
+    from testcontainers.core.container import DockerContainer
+
+    try:
+        docker.from_env().ping()
+    except Exception:
+        pytest.skip("the S3 backend is tested against RustFS in Docker, which is not running")
+    container = (
+        DockerContainer(RUSTFS_IMAGE)
+        .with_env("RUSTFS_ACCESS_KEY", _RUSTFS_KEY)
+        .with_env("RUSTFS_SECRET_KEY", _RUSTFS_SECRET)
+        .with_exposed_ports(9000)
+    )
+    container.start()
+    try:
+        host = "127.0.0.1" if container.get_container_host_ip() in ("localhost", "127.0.0.1") else None
+        if host is None:
+            pytest.skip("the S3 tests need the Docker host on this machine; tests reach only localhost")
+        endpoint = f"http://{host}:{container.get_exposed_port(9000)}"
+        s3 = pyarrow.fs.S3FileSystem(
+            access_key=_RUSTFS_KEY,
+            secret_key=_RUSTFS_SECRET,
+            endpoint_override=endpoint.removeprefix("http://"),
+            scheme="http",
+            region="us-east-1",
+            allow_bucket_creation=True,
+            connect_timeout=1,
+        )
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                s3.create_dir(_RUSTFS_BUCKET)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
+        yield endpoint
+    finally:
+        container.stop()
+
+
+@pytest.fixture
+def s3_backend(rustfs: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Put `catalog/` in the RustFS bucket, under a prefix of the test's own; returns the `storage` block."""
+    block = {
+        "backend": "s3",
+        "bucket": _RUSTFS_BUCKET,
+        "prefix": f"test-{uuid.uuid4().hex}",
+        "endpoint": rustfs,
+        "region": "us-east-1",
+        "access_key_id": _RUSTFS_KEY,
+        "secret_access_key": _RUSTFS_SECRET,
+        "connect_timeout_seconds": 2,
+        "timeout_seconds": 10,
+        "retries": 1,
+    }
+    monkeypatch.setattr(api_config, "get_storage", lambda: block)
+    return block
+
+
+@pytest.fixture(params=["local", "s3"])
+def storage_backend(request: pytest.FixtureRequest) -> str:
+    """Run a test on the local disk and again with `catalog/` in an S3 bucket (`s3_backend`)."""
+    if request.param == "s3":
+        if request.node.get_closest_marker("local_storage_only"):
+            pytest.skip("runs on the local disk only")
+        request.getfixturevalue("s3_backend")
+    return str(request.param)
 
 
 @pytest.fixture

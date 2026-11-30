@@ -9,7 +9,7 @@ Every route answers HEAD, as a static host does and a link checker expects.
 """
 
 from fastapi import APIRouter
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from open_geo_service import storage
 from open_geo_service.stac import catalog_files
@@ -19,7 +19,7 @@ router = APIRouter()
 
 @router.get("/{path:path}", response_class=FileResponse)
 @router.head("/{path:path}", response_class=FileResponse, include_in_schema=False)
-def get_stac_file(path: str) -> FileResponse:
+def get_stac_file(path: str) -> Response:
     """A document of the STAC catalog, or a dataset's data file, at its path in the catalog."""
     file, media_type = catalog_files.served_file(path)
     return storage.file_response(

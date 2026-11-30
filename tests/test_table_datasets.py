@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from open_geo_service import config as api_config
+from open_geo_service import storage
 from open_geo_service.features import store as feature_store
 from open_geo_service.ingestions import services as ingestion_services
 from open_geo_service.shared import layout, versions
@@ -39,8 +40,17 @@ def _box(code: str, west: float, south: float) -> dict[str, Any]:
     }
 
 
+def _files() -> list[Path]:
+    """The table's files, on either backend, sorted."""
+    return storage.files(layout.dataset_dir(layout.Kind.TABLE, "precip_districts"), ".parquet")
+
+
+def _parquet(path: Path) -> pq.ParquetFile:
+    return pq.ParquetFile(storage.key(path), filesystem=storage.parquet_filesystem())
+
+
 @pytest.fixture(autouse=True)
-def stores(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+def stores(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, storage_backend: str) -> Path:
     """Temporary feature, table and record stores, with a registered 'districts' collection."""
     monkeypatch.setattr(api_config, "get_data_root", lambda: tmp_path)
     artifacts_dir = tmp_path / "artifacts"
@@ -127,7 +137,7 @@ def test_a_revised_value_replaces_the_previous_one(
     ]
     # No history is kept: the file the record names, and the one it replaced for a reader that
     # resolved the previous record.
-    assert len(list((stores / "precip_districts").glob("*.parquet"))) == 2
+    assert len(_files()) == 2
 
     # Still one record, however many writes.
     assert (
@@ -180,6 +190,7 @@ def test_rows_are_filtered_by_collection_period_reducer_and_weights() -> None:
     assert values(collection_id="other") == []
 
 
+@pytest.mark.local_storage_only  # stops the local disk's rename; on S3 a put appears whole
 @pytest.mark.parametrize("own_filesystem", [False, True], ids=["one filesystem", "tables mounted separately"])
 def test_a_reader_during_a_write_sees_the_files_before_it(
     monkeypatch: pytest.MonkeyPatch, stores: Path, own_filesystem: bool
@@ -218,14 +229,15 @@ def test_a_replaced_file_is_removed_once_the_grace_period_has_passed(
     first = _write([_row("D1", 1.0)], written_at=FIRST)
     second = _write([_row("D1", 2.0)], written_at=LATER)
     # File times are not read: the replaced file looking newest changes nothing.
-    os.utime(first.asset_paths[0], (time.time() + 1000, time.time() + 1000))
+    if storage.backend_settings() is None:  # a bucket sets its own times
+        os.utime(first.asset_paths[0], (time.time() + 1000, time.time() + 1000))
     # The second write replaced the first longer ago than the grace period; the third removes the first only.
     monkeypatch.setattr(versions, "SUPERSEDED_FILE_GRACE_SECONDS", 0)
     third = _write([_row("D1", 3.0)], written_at=datetime(2026, 5, 1, tzinfo=UTC))
 
-    files = sorted((stores / "precip_districts").glob("*.parquet"))
+    files = _files()
     assert files == sorted(Path(path) for path in second.asset_paths + third.asset_paths)
-    assert not Path(first.asset_paths[0]).exists()
+    assert not storage.exists(first.asset_paths[0])
 
 
 def test_a_write_whose_record_fails_is_never_read(
@@ -233,7 +245,7 @@ def test_a_write_whose_record_fails_is_never_read(
 ) -> None:
     """Readers follow the record, not the folder: an unrecorded file is not part of the dataset."""
     _write([_row("D1", 1.0)])
-    files = sorted((stores / "precip_districts").glob("*.parquet"))
+    files = _files()
     seen: list[list[float]] = []
 
     def fail(*_args: Any, **_kwargs: Any) -> None:
@@ -247,7 +259,7 @@ def test_a_write_whose_record_fails_is_never_read(
         _write([_row("D1", 2.0)], written_at=LATER)
     assert seen == [[1.0]]
     assert [row["value"] for row in client.get("/tables/precip_districts/rows").json()["items"]] == [1.0]
-    assert sorted((stores / "precip_districts").glob("*.parquet")) == files
+    assert _files() == files
 
 
 def test_a_first_write_that_fails_to_publish_leaves_no_record_and_no_file(
@@ -262,7 +274,7 @@ def test_a_first_write_that_fails_to_publish_leaves_no_record_and_no_file(
     with pytest.raises(OSError):
         _write([_row("D1", 1.0)])
     assert [item for item in client.get("/datasets").json()["items"] if item["dataset_id"] == "precip_districts"] == []
-    assert list((stores / "precip_districts").glob("*.parquet")) == []
+    assert _files() == []
 
     # Written again once publishing works, it is a first write: published.
     monkeypatch.setattr(ingestion_services, "publish_artifact_record", publish)
@@ -524,9 +536,9 @@ def test_a_dataset_keeps_one_period_type_and_its_zstd_files_carry_it(stores: Pat
     # A write that names no period type keeps the dataset's.
     store.write_rows(dataset_id="precip_districts", collection_id="districts", rows=[_row("D2", 2.0)], written_at=LATER)
 
-    files = sorted((stores / "precip_districts").glob("*.parquet"))
-    assert {pq.read_schema(path).metadata[store.PERIOD_TYPE_KEY] for path in files} == {b"monthly"}
-    assert {pq.ParquetFile(path).metadata.row_group(0).column(0).compression for path in files} == {"ZSTD"}
+    files = _files()
+    assert {_parquet(path).schema_arrow.metadata[store.PERIOD_TYPE_KEY] for path in files} == {b"monthly"}
+    assert {_parquet(path).metadata.row_group(0).column(0).compression for path in files} == {"ZSTD"}
     assert ingestion_services.published_table_artifacts_by_dataset()["precip_districts"].period_type == "monthly"
 
 
@@ -788,6 +800,7 @@ def test_a_period_ends_on_its_last_day(period_type: str | None, start: date, end
 def test_a_schema_that_cannot_hold_its_rules_is_refused_naming_its_file(column: dict[str, Any], message: str) -> None:
     from open_geo_service.tables.schemas import parse_schema
 
+    column = dict(column)  # the parameter is shared by every run of the test
     key = column.pop("key", ["station"])
     declared = {"id": "stations", "columns": [{"name": "station", "type": "string"}, column], "key": key}
     with pytest.raises(ValueError, match=f"table schema 'stations' in stations.yaml.*{message}"):

@@ -14,7 +14,7 @@ from starlette.routing import Route
 
 import open_geo_service.startup  # noqa: F401  # pyright: ignore[reportUnusedImport]
 from open_geo_service import config as api_config
-from open_geo_service import writer_lease
+from open_geo_service import storage, writer_lease
 from open_geo_service.auth import routes as auth_routes
 from open_geo_service.auth.middleware import AccessMiddleware
 from open_geo_service.auth.tokens import access_settings
@@ -184,6 +184,7 @@ async def _lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     job workers are stopped without waiting and may still be writing after shutdown. A read-only
     process may run beside the writer on the same data folder, and never becomes the writer.
     """
+    storage.backend_settings()  # a malformed `storage` block stops startup, not the first request
     if api_config.is_read_only():
         writer_lease.refuse_writes()
     else:

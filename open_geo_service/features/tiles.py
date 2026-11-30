@@ -70,7 +70,7 @@ def build_archive(collection_path: Path, collection_id: str, crs: str) -> Path |
 
         staging = layout.staging_dir() / f"{target.name}.{uuid4().hex}.writing"
         with tempfile.TemporaryDirectory(prefix="geoservice-tiles-") as scratch:
-            source = collection_path
+            source = storage.local_file(collection_path, Path(scratch))
             if not canonical_crs_code(crs).startswith("EPSG:"):
                 import geopandas as gpd
 
