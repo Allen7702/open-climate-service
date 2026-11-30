@@ -104,6 +104,11 @@ def test_records_are_persisted_relative_and_loaded_absolute(monkeypatch: pytest.
     assert loaded[0].path == str(store)
     assert loaded[0].asset_paths == [str(store)]
 
+    # A record in a format no longer written, such as netCDF, is named rather than failing anonymously.
+    index_path.write_text(json.dumps([{**on_disk[0], "format": "netcdf"}]), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"record '{on_disk[0]['artifact_id']}'"):
+        services._load_records()
+
 
 def test_data_dir_survives_being_moved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The whole point: an index written under one root reads correctly under another."""
