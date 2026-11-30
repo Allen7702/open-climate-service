@@ -7,6 +7,7 @@ rather than the `client` fixture writing it before a `/stac` request.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -23,6 +24,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from open_geo_service import config as api_config
+from open_geo_service import storage
 from open_geo_service.data_manager.services import downloader
 from open_geo_service.features import services as feature_services
 from open_geo_service.features import templates as feature_templates
@@ -394,6 +396,11 @@ def test_stac_serves_the_folder_as_a_static_host_would(data: Path, monkeypatch: 
     with monkeypatch.context() as patched:
         patched.setattr(ingestion_services, "_load_records", lambda: pytest.fail("a file request read the records"))
         assert client.get(f"/stac/vectors/districts/{data_file.name}").status_code == 200
+    # A read writes nothing, so a data folder mounted read-only serves it without `tmp/`.
+    shutil.rmtree(data / "tmp", ignore_errors=True)
+    storage._objects_at.cache_clear()  # pyright: ignore[reportPrivateUsage]
+    assert client.get("/features/districts/data.parquet").status_code == 200
+    assert not (data / "tmp").exists()
 
     # Not served before it is published, as `/zarr` and `/icechunk` serve no unpublished store.
     unpublished = next((data / "catalog" / "vectors" / "regions").glob("*.parquet"))
@@ -415,6 +422,20 @@ def test_stac_serves_the_folder_as_a_static_host_would(data: Path, monkeypatch: 
     assert client.get("/stac/rasters/rain/rain.icechunk/repo").status_code == 200
     assert client.get("/stac/rasters/rain/collection.json").status_code == 200
     assert client.get("/stac/rasters/districts/README.md").status_code == 404
+    # Written through such a link too: a feature refresh and a table write, then read back.
+    for kind in ("vectors", "tables"):
+        (data / "catalog" / kind).rename(elsewhere.parent / kind)
+        (data / "catalog" / kind).symlink_to(elsewhere.parent / kind, target_is_directory=True)
+    feature_services.refresh_feature_collection(
+        template=DISTRICTS, features={"type": "FeatureCollection", "features": [_box("D1"), _box("D2")]}
+    )
+    table_store.write_rows(
+        dataset_id="rain_districts",
+        collection_id="districts",
+        rows=[{"feature_id": "D2", "period_start": "2026-01-01", "value": 2.0, "reducer": "mean"}],
+    )
+    assert client.get("/features/districts/data.parquet").status_code == 200
+    assert len(client.get("/tables/rain_districts/rows").json()["items"]) == 2
 
 
 def test_the_client_lists_every_kind_through_the_relative_links(data: Path) -> None:

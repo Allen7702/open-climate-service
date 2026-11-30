@@ -18,6 +18,8 @@ from open_geo_service import config as api_config
 
 CATALOG = "catalog"
 """The catalog root, a folder of the data folder."""
+STAGING = "tmp"
+"""The folder files are written in before they are moved into place (`staging_dir`)."""
 
 
 class Kind(StrEnum):
@@ -93,7 +95,7 @@ def staging_dir() -> Path:
 
     Outside the catalog, so a reader of the catalog never meets a partial file.
     """
-    folder = api_config.get_data_root() / "tmp"
+    folder = api_config.get_data_root() / STAGING
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
