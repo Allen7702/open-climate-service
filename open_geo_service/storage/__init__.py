@@ -1,6 +1,6 @@
 """Where GeoService's data lives: the one way into the data folder's `catalog/`.
 
-Every Icechunk repository is opened through :func:`icechunk_storage`, every record, data file and
+Every Icechunk repository is opened, created or looked for through `storage.icechunk`, every record, data file and
 derived file is written through the object interface (:class:`Objects`), feature collection and
 table files are found, measured and served through the functions here, and Parquet is read by
 key through :func:`parquet_filesystem`, so a backend is chosen in one place. The local data
@@ -15,11 +15,16 @@ import functools
 import os
 from pathlib import Path
 
-import icechunk
 import pyarrow.fs
 from fastapi.responses import FileResponse
 
 from open_geo_service import config as api_config
+from open_geo_service.storage.icechunk import (
+    icechunk_storage,
+    open_or_create_repository,
+    open_repository,
+    repository_exists,
+)
 from open_geo_service.storage.local import Listed, Objects
 
 __all__ = [
@@ -28,13 +33,20 @@ __all__ = [
     "exists",
     "file_response",
     "files",
+    "folders",
     "icechunk_storage",
     "key",
     "locate",
     "objects",
+    "open_or_create_repository",
+    "open_repository",
     "parquet_filesystem",
+    "read",
     "remove",
+    "repository_exists",
+    "scan",
     "size",
+    "stat",
     "write_file",
     "write_state",
 ]
@@ -74,15 +86,27 @@ def key(path: Path | str) -> str:
     return locate(path)[1]
 
 
+def stat(path: Path | str) -> Listed | None:
+    """The file stored at *path*, its size and when it was last written, or None when there is none (`locate`)."""
+    store, at = locate(path)
+    return store.stat(at)
+
+
 def size(path: Path | str) -> int | None:
     """The bytes stored at *path*, or None when there is no file (`locate`)."""
-    store, at = locate(path)
-    return store.size(at)
+    found = stat(path)
+    return found.size if found is not None else None
 
 
 def exists(path: Path | str) -> bool:
     """Whether a file is stored at *path* (`locate`)."""
-    return size(path) is not None
+    return stat(path) is not None
+
+
+def read(path: Path | str) -> bytes:
+    """The bytes stored at *path*; `FileNotFoundError` when there are none (`locate`)."""
+    store, at = locate(path)
+    return store.get(at)
 
 
 def files(folder: Path, suffix: str) -> list[Path]:
@@ -92,10 +116,25 @@ def files(folder: Path, suffix: str) -> list[Path]:
     return sorted(store.path(found) for found in keys if found.endswith(suffix))
 
 
-def file_response(path: Path | str, *, media_type: str, filename: str) -> FileResponse:
+def folders(folder: Path) -> list[Path]:
+    """The folders directly in *folder*, sorted (`locate`)."""
+    store, prefix = locate(folder)
+    _keys, found = store.level(prefix)
+    return sorted(store.path(sub.rstrip("/")) for sub in found)
+
+
+def scan(folder: Path) -> list[Listed]:
+    """Every file under *folder*, at any depth (`locate`)."""
+    store, prefix = locate(folder)
+    return list(store.scan(prefix))
+
+
+def file_response(
+    path: Path | str, *, media_type: str, filename: str | None = None, headers: dict[str, str] | None = None
+) -> FileResponse:
     """A response serving the file at *path*, answering range requests (`locate`)."""
     store, at = locate(path)
-    return FileResponse(store.path(at), media_type=media_type, filename=filename)
+    return FileResponse(store.path(at), media_type=media_type, filename=filename, headers=headers)
 
 
 def write_state(path: Path, data: bytes) -> None:
@@ -119,11 +158,6 @@ def remove(path: Path) -> None:
     """Remove *path* through the object interface (`locate`); nothing happens when it is gone."""
     store, key = locate(path)
     store.delete(key)
-
-
-def icechunk_storage(store: str | Path) -> icechunk.Storage:
-    """The Icechunk storage of the repository at *store*, a path in the data folder or a recorded store path."""
-    return icechunk.local_filesystem_storage(str(store))
 
 
 def parquet_filesystem() -> pyarrow.fs.FileSystem:

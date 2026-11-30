@@ -8,6 +8,7 @@ import pytest
 import xarray as xr
 import zarr
 
+from open_geo_service import storage
 from open_geo_service.data_accessor.services.accessor import (
     _coverage_from_dataset,
     open_icechunk_dataset,
@@ -23,6 +24,20 @@ def test_raster_stores_live_in_the_data_dir_from_config(monkeypatch: pytest.Monk
     monkeypatch.setenv("GEOSERVICE_CONFIG", str(config_file))
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     assert layout.raster_store("rain") == tmp_path / "data" / "catalog" / "rasters" / "rain" / "rain.icechunk"
+    # Nothing there, or a file, is no store; a folder that cannot be read is an error, not "no store".
+    store = layout.raster_store("rain")
+    assert not storage.repository_exists(store)
+    store.parent.mkdir(parents=True)
+    store.write_text("not a store")
+    assert not storage.repository_exists(store)
+    store.unlink()
+    store.mkdir()
+    store.chmod(0)
+    try:
+        with pytest.raises(icechunk.StorageError):
+            storage.repository_exists(store)
+    finally:
+        store.chmod(0o755)
 
 
 def test_raster_stores_live_under_xdg_when_no_config(monkeypatch: pytest.MonkeyPatch) -> None:
