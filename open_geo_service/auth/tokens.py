@@ -52,6 +52,8 @@ class OidcProvider:
     client_secret: str | None = field(default=None, repr=False)
     operators: frozenset[str] = frozenset()
     """The subjects at this issuer granted the operator tier (`person_tier`)."""
+    sign_out_url: str | None = None
+    """Where to end a person's session at the provider, in place of the `end_session_endpoint` it advertises."""
 
 
 @dataclass(frozen=True)
@@ -127,6 +129,15 @@ class _OidcConfig(BaseModel):
     openeo_client_id: str | None = None
     openeo_grant_types: list[str] = ["authorization_code+pkce", "refresh_token"]
     operators: list[Annotated[str, Field(min_length=1)]] = []
+    sign_out_url: str | None = None
+
+    @field_validator("sign_out_url")
+    @classmethod
+    def _absolute(cls, url: str | None) -> str | None:
+        split = urllib.parse.urlsplit(url or "")
+        if url is not None and (split.scheme not in ("https", "http") or not split.netloc):
+            raise ValueError("sign_out_url must be an absolute http or https URL")
+        return url
 
     @field_validator("issuer")
     @classmethod
@@ -255,6 +266,7 @@ def _providers(items: list[_OidcConfig]) -> tuple[OidcProvider, ...]:
                 openeo_grant_types=tuple(item.openeo_grant_types),
                 client_secret=client_secret,
                 operators=frozenset(item.operators),
+                sign_out_url=item.sign_out_url,
             )
         )
     return tuple(providers)

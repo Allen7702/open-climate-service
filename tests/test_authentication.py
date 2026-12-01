@@ -120,6 +120,7 @@ class FakeProvider:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.keys = KeySet([_SIGNING_KEY])
         self.codes: dict[str, dict[str, Any]] = {}
+        self.end_session: str | None = f"{ISSUER}/logout"
         oidc.reset_caches()
         monkeypatch.setattr(oidc, "_get_json", self._get_json)
         monkeypatch.setattr(httpx, "post", self._post)
@@ -131,6 +132,7 @@ class FakeProvider:
                 "authorization_endpoint": f"{ISSUER}/authorize",
                 "token_endpoint": f"{ISSUER}/token",
                 "jwks_uri": f"{ISSUER}/keys",
+                **({"end_session_endpoint": self.end_session} if self.end_session else {}),
             }
         assert url == f"{ISSUER}/keys"
         return self.keys.as_dict(private=False)
@@ -184,10 +186,17 @@ class FakeProvider:
 
 
 def _configure_oidc(
-    monkeypatch: pytest.MonkeyPatch, *, tokens: list[dict[str, Any]], require_for_read: bool, **settings: Any
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tokens: list[dict[str, Any]],
+    require_for_read: bool,
+    others: tuple[dict[str, Any], ...] = (),
+    **settings: Any,
 ) -> None:
+    """Configure the provider `idp` with *settings*, and after it each of *others*: more entries of its issuer."""
     provider = {"id": "idp", "issuer": ISSUER, "client_id": CLIENT_ID, "title": "Example ID", **settings}
-    authentication = {"tokens": tokens, "oidc": [provider], "require_for_read": require_for_read}
+    entries = [provider, *({**provider, **other} for other in others)]
+    authentication = {"tokens": tokens, "oidc": entries, "require_for_read": require_for_read}
     monkeypatch.setattr(api_config, "_cache", {**api_config.get_config(), "authentication": authentication})
 
 
@@ -613,13 +622,13 @@ def test_a_person_is_one_principal_by_web_sign_in_and_by_bearer_token(
     assert [(p["id"], p["scopes"]) for p in advertised] == [("idp", ["openid", "profile"])]
     assert "Sign in with Example ID" in client.get("/sign-in").text
 
-    def start() -> tuple[str, dict[str, str], dict[str, str]]:
+    def start(through: str = "idp") -> tuple[str, dict[str, str], dict[str, str]]:
         """Start a sign-in; return the state, the transaction cookie the browser holds, and the authorize query."""
-        started = client.get("/sign-in/oidc/idp?next=/datasets", follow_redirects=False)
+        started = client.get(f"/sign-in/oidc/{through}?next=/datasets", follow_redirects=False)
         query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(started.headers["location"]).query))
         set_cookie = started.headers["set-cookie"]
         attributes = {part.strip() for part in set_cookie.split(";")}
-        assert {"HttpOnly", "Secure", "SameSite=Lax", "Path=/sign-in/oidc/idp/callback"} <= attributes
+        assert {"HttpOnly", "Secure", "SameSite=Lax", f"Path=/sign-in/oidc/{through}/callback"} <= attributes
         assert not any(a.lower().startswith("domain=") for a in attributes), "host-only"
         return query["state"], {"Cookie": set_cookie.split(";")[0]}, query
 
@@ -682,6 +691,41 @@ def test_a_person_is_one_principal_by_web_sign_in_and_by_bearer_token(
     _configure_oidc(monkeypatch, **with_alice)
     assert not operates(cookie) and not operates(provider.bearer("alice"))
     assert client.get("/datasets", headers=cookie).status_code == 200
+
+    # Signing out ends the provider's session too: the browser goes to its sign-out with the ID token
+    # the person signed in with and the address to return to.
+    def session_of(username: str, through: str = "idp") -> dict[str, str]:
+        state, transaction, query = start(through)
+        back = client.get(
+            f"/sign-in/oidc/{through}/callback?state={state}&code={provider.approve_query(query, username)}",
+            headers=transaction,
+            follow_redirects=False,
+        )
+        return {"Cookie": next(c for c in back.headers.get_list("set-cookie") if c.startswith("geoservice_session="))}
+
+    def sign_out(session: dict[str, str]) -> str:
+        """Sign out; return where the browser is sent."""
+        signed_out = client.post("/sign-out", headers={**session, **SAME_ORIGIN}, follow_redirects=False)
+        assert signed_out.status_code == 303 and "Max-Age=0" in signed_out.headers["set-cookie"]
+        assert client.get("/me", headers=session).json()["user_id"] == "anonymous"
+        return str(signed_out.headers["location"])
+
+    to_provider = urllib.parse.urlsplit(sign_out(session_of("alice")))
+    hints = dict(urllib.parse.parse_qsl(to_provider.query))
+    assert f"{to_provider.scheme}://{to_provider.netloc}{to_provider.path}" == f"{ISSUER}/logout"
+    assert hints["client_id"] == CLIENT_ID and hints["post_logout_redirect_uri"] == "https://testserver/"
+    assert jwt.decode(hints["id_token_hint"], provider.keys).claims["sub"] == "sub-alice"
+    # `sign_out_url` replaces the advertised endpoint, for a provider whose own fails (DHIS2 2.43),
+    # as it is: it needs no ID token, which would end up in its logs. It is the entry the person
+    # signed in through that decides, not the first of the same issuer.
+    legacy = f"{ISSUER}/legacy-logout?from=ogs"
+    _configure_oidc(monkeypatch, **with_alice, others=({"id": "legacy", "sign_out_url": legacy},))
+    assert sign_out(session_of("alice", through="legacy")) == legacy
+    assert sign_out(session_of("alice")).startswith(f"{ISSUER}/logout?")
+    # A provider with no sign-out keeps its session; this one still ends.
+    provider.end_session = None
+    oidc.reset_caches()
+    assert sign_out(session_of("alice")) == "/"
 
     # Refused: an expired token, one without a subject, and a forgery under the provider's key id.
     forged = provider.token("alice", key=RSAKey.generate_key(2048, parameters={"kid": "k1"}))
@@ -890,8 +934,17 @@ def test_an_unusable_token_refuses_startup(
         pass
 
 
-@pytest.mark.parametrize("scopes", [[], ["profile"], ["openid", "profile email"]])
-def test_invalid_oidc_scopes_refuse_startup(monkeypatch: pytest.MonkeyPatch, scopes: list[str]) -> None:
-    _configure_oidc(monkeypatch, tokens=[], require_for_read=True, scopes=scopes)
-    with pytest.raises(ValueError, match=r"oidc\.0\.scopes"), TestClient(app):
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("scopes", []),
+        ("scopes", ["profile"]),
+        ("scopes", ["openid", "profile email"]),
+        ("sign_out_url", "/logout"),
+        ("sign_out_url", "javascript:alert(1)"),
+    ],
+)
+def test_invalid_oidc_settings_refuse_startup(monkeypatch: pytest.MonkeyPatch, setting: str, value: Any) -> None:
+    _configure_oidc(monkeypatch, tokens=[], require_for_read=True, **{setting: value})
+    with pytest.raises(ValueError, match=rf"oidc\.0\.{setting}"), TestClient(app):
         pass

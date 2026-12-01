@@ -159,7 +159,7 @@ def provider_callback(
 
     mount = mount_prefix(request)
     next_path = f"{mount}/"
-    person: oidc.Person | None = None
+    signed_in: tuple[oidc.Person, str] | None = None
     try:
         pending = oidc.claim_sign_in(
             state, transaction=request.cookies.get(_TRANSACTION_COOKIE), provider_id=provider.id
@@ -170,17 +170,18 @@ def provider_callback(
             # The person cancelled, or the provider refused; its `error` is a short code such as access_denied.
             logger.info("Sign-in with %s returned %s", provider.id, error or "no code")
         else:
-            person = oidc.finish_sign_in(pending, code, providers=access_settings().providers)
+            signed_in = oidc.finish_sign_in(pending, code, providers=access_settings().providers)
     except oidc.TokenRejected as exc:
         log_rejected_credential()
         logger.info("Sign-in with %s rejected: %s", provider.id, exc)
     response: Response
-    if person is None:
+    if signed_in is None:
         failed = f"Signing in with {provider.title} did not succeed. Try again."
         response = HTMLResponse(render_sign_in_page(mount, next_path=next_path, error=failed), status_code=401)
     else:
         response = RedirectResponse(next_path, status_code=303)
-        session_id = sessions.start(person)
+        person, id_token = signed_in
+        session_id = sessions.start(person, through=sessions.SignedInThrough(provider.id, id_token))
         response.headers.append("set-cookie", sessions.cookie(session_id, session_cookie_path(request)))
     # The transaction ends here, whatever the outcome.
     ended = sessions.set_cookie(_TRANSACTION_COOKIE, "", _callback_path(mount, provider), 0)
@@ -190,11 +191,30 @@ def provider_callback(
 
 @router.post("/sign-out")
 def sign_out(request: Request) -> Response:
-    """End the session and clear its cookie."""
+    """End the session and clear its cookie, and a person's session at the provider they signed in through.
+
+    The provider's session was started by signing in here, so it ends here too; otherwise the
+    next sign-in in the same browser would go straight through as the same person. The browser
+    goes to the provider's sign-out and comes back to the landing page; a provider that offers
+    none, or cannot be reached, leaves its session as it is.
+    """
     _require_authentication()
+    landing = f"{mount_prefix(request)}/"
     session_id = request.cookies.get(sessions.COOKIE)
-    if session_id:
-        sessions.end(session_id)
-    response = RedirectResponse(f"{mount_prefix(request)}/", status_code=303)
+    through = sessions.end(session_id) if session_id else None
+    destination = landing
+    if through is not None:
+        # The entry signed in through, not another of the same issuer: its client issued the ID token.
+        provider = next((p for p in access_settings().providers if p.id == through.provider_id), None)
+        if provider is not None:
+            try:
+                url = oidc.end_session_url(
+                    provider, id_token=through.id_token, post_logout_redirect_uri=absolute_url(request, "/")
+                )
+            except Exception as exc:  # noqa: BLE001 - an unreachable or misconfigured provider, whatever the cause
+                logger.warning("Could not sign out of %s: %s", provider.id, exc)
+                url = None
+            destination = url or landing
+    response = RedirectResponse(destination, status_code=303)
     response.headers.append("set-cookie", sessions.expired_cookie(session_cookie_path(request)))
     return response

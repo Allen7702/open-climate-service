@@ -23,24 +23,36 @@ LIFETIME_SECONDS = 8 * 60 * 60
 
 
 @dataclass(frozen=True)
+class SignedInThrough:
+    """The provider entry a person signed in through, and the ID token it issued them."""
+
+    provider_id: str
+    id_token: str
+
+
+@dataclass(frozen=True)
 class _Session:
     who: NamedToken | Person
     expires: float
+    through: SignedInThrough | None = None
 
 
 _sessions: dict[str, _Session] = {}
 _lock = threading.Lock()
 
 
-def start(who: NamedToken | Person) -> str:
-    """Open a session for a token or a person that signed in, and return the id the cookie carries."""
+def start(who: NamedToken | Person, *, through: SignedInThrough | None = None) -> str:
+    """Open a session for a token or a person that signed in, and return the id the cookie carries.
+
+    *through* is kept to sign a person out at their provider too (`end`).
+    """
     session_id = secrets.token_urlsafe(32)
     now = time.monotonic()
     with _lock:
         # Expired sessions are dropped here, so the table stays bounded by recent sign-ins.
         for stale in [key for key, session in _sessions.items() if session.expires <= now]:
             del _sessions[stale]
-        _sessions[session_id] = _Session(who, now + LIFETIME_SECONDS)
+        _sessions[session_id] = _Session(who, now + LIFETIME_SECONDS, through)
     return session_id
 
 
@@ -61,10 +73,15 @@ def resolve(session_id: str, settings: AccessSettings) -> Principal | None:
     return principal
 
 
-def end(session_id: str) -> None:
-    """End a session at sign-out; an unknown id is ignored."""
+def end(session_id: str) -> SignedInThrough | None:
+    """End a session at sign-out; an unknown id is ignored.
+
+    Returns how a person signed in, for signing them out at their provider too; None for a
+    token's session or an unknown id.
+    """
     with _lock:
-        _sessions.pop(session_id, None)
+        session = _sessions.pop(session_id, None)
+    return session.through if session is not None else None
 
 
 def cookie(session_id: str, path: str) -> str:

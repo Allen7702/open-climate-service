@@ -179,6 +179,18 @@ a job recovered then too. A provider's role or authority claims grant nothing: t
 tested carry none, and an explicit list is the simplest rule an operator can check. The id is opaque to
 callers; CHAP should agree on the same form before either service stores OIDC owners.
 
+Signing out ends the provider's session too. Signing in here started it, and left open, the next
+sign-in in the same browser goes through as the same person without a password, which on a
+shared computer makes the next person the previous one. The session keeps the ID token from
+sign-in, and sign-out sends the browser to the provider's `end_session_endpoint` with it (OpenID
+Connect RP-Initiated Logout), using the provider entry the person signed in through, whose client
+the token was issued to. A provider's `sign_out_url` replaces the advertised endpoint. Use
+it when the provider's endpoint fails, as in DHIS2 2.43.2. The browser goes to the configured
+URL as written, without the ID token.
+A provider with neither endpoint keeps its session. Ending the provider session also signs the
+person out in their other tabs on that provider. Setup is in the
+[instance guide](instance_guide.md#authentication). [DHIS2-22635](https://dhis2.atlassian.net/browse/DHIS2-22635)
+
 | Deployment | Identity |
 | --- | --- |
 | Laptop | none; authentication off |

@@ -321,9 +321,10 @@ def claim_sign_in(state: str, *, transaction: str | None, provider_id: str) -> P
     return pending
 
 
-def finish_sign_in(pending: PendingSignIn, code: str, *, providers: tuple[OidcProvider, ...]) -> Person:
-    """Exchange the code the provider returned for its ID token, and return the person it names.
+def finish_sign_in(pending: PendingSignIn, code: str, *, providers: tuple[OidcProvider, ...]) -> tuple[Person, str]:
+    """Exchange the code the provider returned for its ID token; return the person it names, and the token.
 
+    The session keeps the ID token to sign the person out at the provider too (`end_session_url`).
     Raises TokenRejected for a provider no longer configured, a failed exchange, or an ID token
     that does not check out.
     """
@@ -354,4 +355,30 @@ def finish_sign_in(pending: PendingSignIn, code: str, *, providers: tuple[OidcPr
     _check(claims, provider, (provider.client_id,))
     if claims.get("nonce") != pending.nonce:
         raise TokenRejected(f"{provider.id}: the ID token answers another sign-in")
-    return _person(claims, provider)
+    return _person(claims, provider), id_token
+
+
+def end_session_url(provider: OidcProvider, *, id_token: str, post_logout_redirect_uri: str) -> str | None:
+    """Where to send the browser to end the person's session at the provider too; None when it offers no way.
+
+    OpenID Connect RP-Initiated Logout 1.0: the provider's `end_session_endpoint`, with the ID token
+    the person signed in with, so the provider can tell whose session to end without asking, and
+    the address to return to, which must be registered with the provider. The provider's
+    `sign_out_url` is returned as configured. DHIS2 2.43.2 needs this override until its
+    `/connect/logout` endpoint works (DHIS2-22635). DHIS2's `logout.action` uses the browser's
+    cookie to end the session. The redirect omits the ID token, keeping it out of the
+    provider's logs.
+    """
+    if provider.sign_out_url:
+        return provider.sign_out_url
+    endpoint = discovery(provider).get("end_session_endpoint")
+    if not isinstance(endpoint, str) or not endpoint:
+        return None
+    query = urllib.parse.urlencode(
+        {
+            "id_token_hint": id_token,
+            "client_id": provider.client_id,
+            "post_logout_redirect_uri": post_logout_redirect_uri,
+        }
+    )
+    return f"{endpoint}{'&' if '?' in endpoint else '?'}{query}"
