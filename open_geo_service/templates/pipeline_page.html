@@ -132,7 +132,13 @@
             <div class="fold-body">
             <p class="note">Runs the pipeline over the range below without storing anything at the destination: its workflow is executed, the result rendered through the destination and, where the destination supports it, submitted as a dry run, validated there and stored nowhere. A passed dry run approves these exact bindings for live delivery; changing the workflow, its arguments or the destination needs a new one.</p>
             {% if dry_run %}
-            {% if dry_run.error %}
+            {% if dry_run.withheld %}
+            <p class="note">This dry run read a restricted dataset you may not read, so only whether it passed is shown.</p>
+            <dl class="facts dry-run-facts">
+              <dt>Range</dt><dd>{{ dry_run.start }} to {{ dry_run.end }}</dd>
+              <dt>Approval</dt><dd>{% if approved %}approves the current bindings{% elif dry_run_passed %}passed for earlier bindings; dry-run again{% else %}not passed{% endif %}</dd>
+            </dl>
+            {% elif dry_run.error %}
             <div class="notice error" role="alert">{{ dry_run.error }}</div>
             {% else %}
             <div class="result-stats">

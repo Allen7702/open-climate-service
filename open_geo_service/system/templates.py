@@ -2314,6 +2314,7 @@ def _pipeline_diagrams(rows: list[dict[str, Any]], mount: str) -> list[tuple[Mar
 
 def render_pipeline_page(record: Any, runs: list[dict[str, Any]], mount: str) -> str:
     """Render one pipeline: its workflow binding, destination, validation, dry run, delivery and runs."""
+    from open_geo_service.pipelines import views as pipeline_views
     from open_geo_service.pipelines.service import approved, destination_plugins
 
     spec = record.spec
@@ -2360,7 +2361,7 @@ def render_pipeline_page(record: Any, runs: list[dict[str, Any]], mount: str) ->
         created_at=record.created_at,
         automation_since=record.automation_since,
         validation=validation,
-        dry_run=record.dry_run,
+        dry_run=pipeline_views.readable_dry_run(record),
         dry_run_passed=bool(record.dry_run and record.dry_run.passed),
         approved=approved(record),
         source_schedule=next(

@@ -30,7 +30,7 @@ data/
         collection.json  README.md  AGENTS.md
         <stamp>-<uuid>.parquet   the current Parquet file; a replaced one stays a minute
   artifacts/                     records.json, the dataset records, which name each dataset's
-                                 current files
+                                 current files; access.json, the restricted datasets' readers
   gc-pending/<id>                stores with unreachable data due for collection
   tmp/                           files being written
   cache/                         source downloads kept for reuse
@@ -146,8 +146,9 @@ and `/icechunk` do for an unpublished store. A published store is served whole, 
 included, as Icechunk readers open the repository rather than one branch.
 
 So do not serve `catalog/` itself from a static host or a public bucket: it would serve the
-unpublished datasets too. A public copy needs an export of the published datasets, which
-GeoService does not have yet. The documents of an instance that requires sign-in also name its
+unpublished datasets too, and a restricted dataset's files, which `/stac` serves only to its
+readers. A public copy needs an export of the published datasets, which GeoService does not have
+yet. The documents of an instance that requires sign-in also name its
 sign-in schemes (`auth:schemes`), which a copy hosted elsewhere would advertise. The dataset
 pages and `/datasets/{id}` give the `/zarr` URL either way, and openEO's `/collections` are
 still built on request, with absolute links.

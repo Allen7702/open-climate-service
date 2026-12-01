@@ -32,6 +32,7 @@ from open_geo_service.auth.tokens import (
     authenticate,
     authentication_on,
 )
+from open_geo_service.ingestions import access
 from open_geo_service.shared.negotiation import prefers_html, wants_json
 from open_geo_service.shared.urls import BASE_URL_ENV, mount_prefix, strip_mount
 
@@ -66,6 +67,11 @@ def current_viewer() -> Principal:
     if viewer is not None:
         return viewer
     return ANONYMOUS if authentication_on() else OPEN
+
+
+def request_principal() -> Principal | None:
+    """The principal of the request being handled, or None outside a request."""
+    return _viewer.get()
 
 
 def session_cookie_path(request: Request) -> str:
@@ -154,7 +160,7 @@ class AccessMiddleware:
                     message = f"{method} {path} needs the {tier} tier, which {principal.id} does not have."
                     await _refuse(403, "authentication", "PermissionsInsufficient", message)(scope, receive, send)
                 return
-            if require_for_read:
+            if require_for_read or (principal is not ANONYMOUS and access.any_restricted()):
                 # Each answer is for one caller now, so a shared cache in front must not keep it.
                 send = _private(send)
         scope.setdefault("state", {})["principal"] = principal

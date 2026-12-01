@@ -889,6 +889,13 @@ class IngestionListResponse(BaseModel):
     )
 
 
+class RestrictedDataset(BaseModel):
+    """A restricted dataset the caller may not read, as a listing names it: its id and title only."""
+
+    id: str = Field(description="The dataset id.")
+    title: str = Field(description="The dataset's title.")
+
+
 class DatasetListResponse(BaseModel):
     """Envelope response for managed datasets."""
 
@@ -935,6 +942,14 @@ class DatasetListResponse(BaseModel):
                 }
             ]
         ],
+    )
+
+    restricted: list[RestrictedDataset] = Field(
+        default_factory=list,
+        description=(
+            "Restricted datasets the caller may not read, by id and title only; reading them "
+            "needs sign-in as one of their readers."
+        ),
     )
 
 

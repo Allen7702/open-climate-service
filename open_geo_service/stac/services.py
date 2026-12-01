@@ -7,7 +7,7 @@ import logging
 import math
 import threading
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Iterable, Set
 from copy import deepcopy
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -29,6 +29,7 @@ from open_geo_service.data_manager.services.utils import get_time_dim, get_x_y_d
 from open_geo_service.data_registry.services import datasets as registry_datasets
 from open_geo_service.features import templates as feature_templates
 from open_geo_service.features import tiles
+from open_geo_service.ingestions import access
 from open_geo_service.ingestions import services as ingestion_services
 from open_geo_service.ingestions.schemas import ArtifactFormat, ArtifactRecord, FeatureDetail
 from open_geo_service.shared import geoparquet, layout
@@ -274,11 +275,16 @@ def build_subcatalog(kind: layout.Kind, request: Request) -> dict[str, object]:
         {"rel": "parent", "href": catalog_href, "type": "application/json"},
         *_document_links(),
     ]
+    restricted = access.restricted_datasets()
+    restricted_children: set[str] = set()
     for dataset_id, artifact in artifacts.items():
+        href = absolute_url(request, collection_path(kind, dataset_id))
+        if dataset_id in restricted:
+            restricted_children.add(href)
         links.append(
             {
                 "rel": "child",
-                "href": absolute_url(request, collection_path(kind, dataset_id)),
+                "href": href,
                 "title": artifact.dataset_name,
                 "type": "application/json",
             }
@@ -295,7 +301,7 @@ def build_subcatalog(kind: layout.Kind, request: Request) -> dict[str, object]:
         **_updated(artifacts.values()),
         "links": links,
     }
-    return _declare_authentication(catalog, request)
+    return _declare_authentication(catalog, request, restricted_children=restricted_children)
 
 
 def published_kinds(artifacts: dict[str, ArtifactRecord]) -> list[layout.Kind]:
@@ -353,7 +359,7 @@ def build_collection_for_artifact(
     else:
         collection = _build_raster_collection(dataset_id, artifact, request)
     collection["id"] = dataset_id if bare_id else collection_id(layout.kind_of(artifact.format), dataset_id)
-    return _declare_authentication(collection, request)
+    return _declare_authentication(collection, request, restricted=dataset_id in access.restricted_datasets())
 
 
 def _derived_from(artifact: ArtifactRecord, request: Request) -> list[dict[str, str]]:
@@ -405,29 +411,42 @@ def _auth_schemes() -> dict[str, dict[str, str]]:
     return dict(sorted(schemes.items()))
 
 
-def _declare_authentication(document: dict[str, Any], request: Request) -> dict[str, Any]:
-    """With reads gated, a copy that declares how to sign in, and which links and assets need it.
+def _declare_authentication(
+    document: dict[str, Any], request: Request, *, restricted: bool = False, restricted_children: Set[str] = frozenset()
+) -> dict[str, Any]:
+    """A copy that declares how to sign in, and which links and assets need it; unchanged when none do.
 
-    Only links and assets on this instance are marked; a source page or licence elsewhere is
-    not. With reads public the document is returned unchanged.
+    With reads gated, every link and asset on this instance needs it; a source page or licence
+    elsewhere does not. With reads public, only what reaches a restricted dataset
+    (`ingestions/access.py`) does: the assets and links of its own collection (*restricted*), other
+    than those up to the catalogs, and the `child` links to it (*restricted_children*, by href).
     """
-    if not auth_required_for_read():
+    gated = auth_required_for_read()
+    if not (gated or restricted or restricted_children):
         return document
     base = absolute_base(request)
     schemes = _auth_schemes()
     refs = list(schemes)
 
-    def mark(target: dict[str, Any]) -> dict[str, Any]:
+    def needs_sign_in(target: dict[str, Any], *, link: bool) -> bool:
         href = str(target.get("href", ""))
         split = urllib.parse.urlsplit(href)
-        here = href.startswith(f"{base}/") or not (split.scheme or split.netloc)
-        return {**target, "auth:refs": refs} if here else target
+        if not (href.startswith(f"{base}/") or not (split.scheme or split.netloc)):
+            return False
+        if gated:
+            return True
+        if restricted:
+            return not link or target.get("rel") not in ("root", "parent")
+        return href in restricted_children
+
+    def mark(target: dict[str, Any], *, link: bool) -> dict[str, Any]:
+        return {**target, "auth:refs": refs} if needs_sign_in(target, link=link) else target
 
     declared = {**document, "auth:schemes": schemes}
     declared["stac_extensions"] = sorted({*document.get("stac_extensions", []), AUTHENTICATION_EXTENSION})
-    declared["links"] = [mark(link) for link in document.get("links", [])]
+    declared["links"] = [mark(link, link=True) for link in document.get("links", [])]
     if "assets" in document:
-        declared["assets"] = {key: mark(asset) for key, asset in document["assets"].items()}
+        declared["assets"] = {key: mark(asset, link=False) for key, asset in document["assets"].items()}
     return declared
 
 

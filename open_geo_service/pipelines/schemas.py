@@ -160,6 +160,15 @@ class DryRunResult(BaseModel):
         default=False, description="True when the destination cannot validate a dry run, so it was only rendered."
     )
     error: str | None = None
+    inputs: list[str] | None = Field(
+        default=None,
+        description="The datasets the dry run loaded; none recorded for a dry run older than this field.",
+    )
+    withheld: bool = Field(
+        default=False,
+        description="True when only the dry run's operational status is shown: the caller may not read every "
+        "dataset it loaded, so its values, periods, sample, report and error message are withheld.",
+    )
 
     @property
     def passed(self) -> bool:

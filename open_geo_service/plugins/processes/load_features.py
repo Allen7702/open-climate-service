@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from open_geo_service.features import services as feature_services
 from open_geo_service.features import store
 from open_geo_service.features.templates import get_feature_template
+from open_geo_service.ingestions import access
 from open_geo_service.process import process
 from open_geo_service.shared.crs import canonical_crs_code, validate_crs_code
 from open_geo_service.shared.provenance import record_source
@@ -52,6 +53,7 @@ def load_features(id: str, spatial_extent: Any = None, version: str | None = Non
     The parameter remains named `id` because that is the public openEO process parameter used
     by process graphs.
     """
+    access.load(id)
     if get_feature_template(id) is None:
         raise ValueError(f"load_features: '{id}' does not name a known feature collection")
 

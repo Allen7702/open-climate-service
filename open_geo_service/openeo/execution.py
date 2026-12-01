@@ -21,6 +21,7 @@ from fastapi import HTTPException, Request
 from open_geo_service.auth.tokens import Principal
 from open_geo_service.data_accessor.services.accessor import open_icechunk_dataset
 from open_geo_service.data_manager.services.utils import get_time_dim
+from open_geo_service.ingestions import access
 from open_geo_service.ingestions import services as ingestion_services
 from open_geo_service.ingestions.schemas import ArtifactFormat
 from open_geo_service.shared.cancellation import ExecutionCancelled, raise_if_cancelled
@@ -824,8 +825,8 @@ def _format_time_coverage(values: Any) -> str:
 
 
 def _get_published_artifact(collection_id: str) -> Any:
-    eligible = _eligible_artifacts()
-    artifact = eligible.get(collection_id)
+    access.load(collection_id)
+    artifact = _eligible_artifacts().get(collection_id)
     if artifact is None:
         raise HTTPException(status_code=404, detail=f"Collection '{collection_id}' not found")
     return artifact

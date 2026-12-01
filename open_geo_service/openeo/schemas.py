@@ -124,6 +124,10 @@ class OpenEOJobRecord(BaseModel):
     # Durable domain events this job produced (a `dataset.updated` for a published managed
     # dataset), written in the same store mutation as the outcome they describe.
     events: list[JobEvent] = Field(default_factory=list, exclude=True)
+    # The datasets the result was made from: its files are served only to who may read them all
+    # now, under their current policies (`ingestions/access.py`). None for a job that recorded
+    # none, which is held to every restricted dataset.
+    inputs: list[str] | None = Field(default=None, exclude=True)
 
 
 class OpenEOJobCreate(BaseModel):

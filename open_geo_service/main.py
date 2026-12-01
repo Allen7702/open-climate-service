@@ -7,7 +7,7 @@ import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.responses import Response
 from starlette.routing import Route
@@ -204,6 +204,9 @@ async def _services() -> AsyncGenerator[None]:
     if access.on:
         tokens, providers = len(access.tokens), len(access.providers)
         logger.info("Authentication is on with %d named token(s) and %d OIDC provider(s)", tokens, providers)
+    from open_geo_service.ingestions import access as dataset_access
+
+    dataset_access.refuse_restrictions_without_authentication()
     log_plugin_loading()
     # Before any job is recovered, so no computation starts a dask pool of its own.
     install_shared_dask_pool()
@@ -451,22 +454,26 @@ def create_app() -> FastAPI:
 
         return response
 
+    # Every route that names a dataset in its path refuses one the caller may not read (CLIM-1482).
+    from open_geo_service.ingestions import access as dataset_access
+
+    check = [Depends(dataset_access.readable_path_dataset)]
     _app.include_router(system_routes.router, tags=["System"])
     _app.include_router(auth_routes.router, tags=["System"])
     _app.include_router(openeo_routes.capabilities_router, tags=["openEO"])
     _app.include_router(stac_routes.router, prefix="/stac", tags=["STAC"])
-    _app.include_router(openeo_routes.collections_router, prefix="/collections", tags=["openEO"])
+    _app.include_router(openeo_routes.collections_router, prefix="/collections", tags=["openEO"], dependencies=check)
     _app.include_router(openeo_routes.jobs_router, prefix="/jobs", tags=["openEO"])
     _app.include_router(openeo_routes.udp_router, prefix="/process_graphs", tags=["openEO"])
     _app.include_router(openeo_routes.result_router, prefix="/result", tags=["openEO"])
     _app.include_router(extent_routes.router, prefix="/extent", tags=["Extent"])
-    _app.include_router(feature_routes.router, prefix="/features", tags=["Features"])
-    _app.include_router(table_routes.router, prefix="/tables", tags=["Tables"])
+    _app.include_router(feature_routes.router, prefix="/features", tags=["Features"], dependencies=check)
+    _app.include_router(table_routes.router, prefix="/tables", tags=["Tables"], dependencies=check)
     _app.include_router(data_source_routes.router, prefix="/data-sources", tags=["Data sources"])
-    _app.include_router(ingestion_routes.datasets_router, prefix="/datasets", tags=["Datasets"])
+    _app.include_router(ingestion_routes.datasets_router, prefix="/datasets", tags=["Datasets"], dependencies=check)
     _app.include_router(ingestion_routes.ingestions_router, prefix="/ingestions", tags=["Ingestions"])
-    _app.include_router(ingestion_routes.zarr_router, prefix="/zarr", tags=["Zarr"])
-    _app.include_router(ingestion_routes.icechunk_router, prefix="/icechunk", tags=["Icechunk"])
+    _app.include_router(ingestion_routes.zarr_router, prefix="/zarr", tags=["Zarr"], dependencies=check)
+    _app.include_router(ingestion_routes.icechunk_router, prefix="/icechunk", tags=["Icechunk"], dependencies=check)
     _app.include_router(ingestion_routes.sync_router, prefix="/sync", tags=["Sync"])
     _app.include_router(scheduler_routes.router, prefix="/schedules", tags=["Schedules"])
     _app.include_router(openeo_routes.processes_router, prefix="/processes", tags=["openEO"])

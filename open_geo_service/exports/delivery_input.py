@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from open_geo_service.exports.manifest import ExportManifest, plugin_identity, target_binding
 from open_geo_service.exports.retention import result_lease
 from open_geo_service.exports.service import read_export_metadata, resolve_named_export
+from open_geo_service.ingestions import access
 from open_geo_service.shared.provenance import json_digest
 
 
@@ -45,6 +46,11 @@ def _verify(export_id: str, job_id: str) -> VerifiedExport:
         raise HTTPException(status_code=404, detail="Source job not found")
     if record.status != OpenEOJobStatus.FINISHED:
         raise HTTPException(status_code=409, detail="Export requires a successfully completed source job")
+    try:
+        # A dataset restricted after the export was rendered holds back its delivery too.
+        access.refuse_carrying(record.inputs)
+    except access.AccessRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     directory = (_JOBS_DIR / job_id / "results").resolve()
     try:
         output = (record.usage or {}).get("output_path")

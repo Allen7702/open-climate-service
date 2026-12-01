@@ -47,6 +47,7 @@ from open_geo_service.exports.tabular import (
 from open_geo_service.exports.tabular import (
     non_value_fields as _non_value_fields,
 )
+from open_geo_service.ingestions import access
 from open_geo_service.jobs.models import JobEvent
 from open_geo_service.openeo.schemas import (
     ManagedPublication,
@@ -215,6 +216,7 @@ def _serialize(record: OpenEOJobRecord) -> dict[str, object]:
     data["publishing"] = record.publishing
     data["publication"] = record.publication.model_dump(mode="json") if record.publication is not None else None
     data["events"] = [event.model_dump(mode="json", by_alias=True) for event in record.events]
+    data["inputs"] = record.inputs
     return data
 
 
@@ -1062,10 +1064,12 @@ class OpenEOJobService:
                     enter_publication=lambda: self._enter_publication(job_id),
                 ):
                     owner = owner_principal(record.owner)
-                    result = run_process_graph(record.process, visible_to=owner)
-                    raise_if_cancelled(force=True)
-                    saving = True
-                    output_path = self._persist_result(job_id, result, owner)
+                    # Reads as the owner would, and notes the datasets the result is made from.
+                    with access.reading_as(owner), access.noting_reads() as inputs:
+                        result = run_process_graph(record.process, visible_to=owner)
+                        raise_if_cancelled(force=True)
+                        saving = True
+                        output_path = self._persist_result(job_id, result, owner, sorted(inputs))
             finished = store_update_job(job_id, lambda r: self._finish(r, output_path))
         except ExecutionCancelled:
             logger.info("openEO job %s was cancelled while running; nothing was published", job_id)
@@ -1318,7 +1322,9 @@ class OpenEOJobService:
         except Exception:
             logger.exception("Finished-job listener failed for openEO job %s", record.id)
 
-    def _persist_result(self, job_id: str, result: Any, owner: Principal | None = None) -> str | None:
+    def _persist_result(
+        self, job_id: str, result: Any, owner: Principal | None = None, inputs: list[str] | None = None
+    ) -> str | None:
         import xarray as xr
 
         from open_geo_service.openeo.execution import SaveResultEnvelope
@@ -1341,6 +1347,13 @@ class OpenEOJobService:
         managed = "dataset_id" in options
         if managed and owner is not None and owner.tier < Tier.OPERATOR:
             raise HTTPException(403, "Publishing to a managed dataset ('dataset_id') needs the operator tier")
+        if inputs is not None:
+            # The result is held to its inputs' current policies; publishing or exporting it would
+            # hand a restricted input's data to others (docs/authentication.md, "Private data").
+            if managed or "export" in options:
+                access.refuse_carrying(inputs)
+            # Stored even when empty: a result known to read no dataset is not one of unknown lineage.
+            store_update_job(job_id, lambda r: r.model_copy(update={"inputs": inputs}))
         # Every other path writes a job-local file, so an id there would be dropped without a word.
         if managed and ("export" in options or fmt != "ZARR" or not isinstance(result, (xr.Dataset, xr.DataArray))):
             raise ValueError("'dataset_id' writes a managed raster dataset: it needs a raster in Zarr, no 'export'")

@@ -482,6 +482,34 @@ as plain images, which carry no credential, so they stay blank until signed URLs
 `Cache-Control: private`, so a caching proxy in front does not serve one caller's answer to
 another. Open Geo Service refuses to start with `require_for_read` and neither a token nor a provider.
 
+#### Restricting a dataset
+
+An operator restricts one dataset to named readers. Set it before the first ingestion, so no
+version is ever public:
+
+```bash
+curl -X PUT https://geoservice.example.org/datasets/facility_cases/access \
+  -H "Authorization: Bearer $OPERATOR_TOKEN" -H "Content-Type: application/json" \
+  -d '{"mode": "restricted", "readers": ["oidc:https://dhis2.example.org/#jane", "token:caps"]}'
+```
+
+Readers are the ids `GET /me` reports. Remove a reader when their account is removed or renamed:
+for DHIS2 the id ends in the username, so a new account that later takes the same username would
+otherwise read the dataset. An empty list leaves the dataset to operators; `{"mode":
+"unrestricted"}` lifts the restriction, and `GET /datasets/{id}/access` shows it. Anyone else
+sees its id and title, in the catalog and the listings, and gets `401` or `403` for everything
+else, so do not put anything sensitive in a restricted dataset's id or title. Results computed
+from it are held to its readers, including results made before it was restricted, and cannot be
+published to another dataset or delivered through an export or a pipeline. So a derived dataset
+whose `produced_by` recipe loads a restricted dataset fails on every sync, even when it is
+restricted to the same readers (CLIM-2095). A restriction needs
+authentication: it is refused while authentication is off, and an instance with restricted
+datasets will not start without it. While any dataset is restricted, serve `catalog/` only
+through Open Geo Service, never from a static host or bucket, which would serve its files to
+anyone. With `catalog/` in an S3 bucket ([In an S3 bucket](data_folder_layout.md#in-an-s3-bucket)),
+keep the bucket private and its credentials with the writer alone: anyone who can read the
+bucket reads a restricted dataset's files past these checks.
+
 The design and the later steps are in [Authentication and authorization](authentication.md).
 
 ### Read-only instances

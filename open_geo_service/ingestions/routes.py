@@ -8,7 +8,8 @@ from starlette.responses import Response
 
 from open_geo_service import storage
 from open_geo_service.extents.services import get_extent_or_404
-from open_geo_service.ingestions import services
+from open_geo_service.ingestions import access, services
+from open_geo_service.ingestions.access import DatasetAccess
 from open_geo_service.ingestions.job_submission import INGESTION_JOB_HREF_BASE, submit_sync_job
 from open_geo_service.ingestions.schemas import (
     CreateIngestionRequest,
@@ -47,12 +48,14 @@ def _with_ingestion_job_self_link(record: JobRecord) -> JobRecord:
 
 @ingestions_router.get("/jobs/{job_id}", response_model=JobRecord)
 def get_ingestion_job(job_id: str) -> JobRecord:
-    """Return the status of an async ingestion or sync job."""
+    """Return the status of an async ingestion or sync job, to whoever may read the dataset it writes."""
     from open_geo_service.jobs import store
 
     record = store.get_job_record(job_id)
     if record is None:
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    if isinstance(dataset_id := record.request.get("dataset_id"), str):
+        access.require_readable(dataset_id)
     return _with_ingestion_job_self_link(record)
 
 
@@ -195,6 +198,27 @@ def get_dataset(dataset_id: str, request: Request, response: Response) -> Datase
         page.headers["Vary"] = "Accept"
         return page
     return record
+
+
+@datasets_router.get("/{dataset_id}/access", response_model=DatasetAccess)
+def get_dataset_access(dataset_id: str) -> DatasetAccess:
+    """Who may read the dataset: everyone the instance lets read, or only its named readers. Operators only."""
+    return access.policy(dataset_id)
+
+
+@datasets_router.put("/{dataset_id}/access", response_model=DatasetAccess)
+def set_dataset_access(dataset_id: str, body: DatasetAccess) -> DatasetAccess:
+    """Restrict the dataset to operators and named readers, or lift the restriction. Operators only.
+
+    Allowed on a dataset id nothing has been ingested or published to yet, so sensitive data is
+    restricted before its first version exists. The policy holds for every later version of the
+    dataset (`docs/authentication.md`, "Private data"). Refused with 409 while authentication is
+    off, when it would admit everyone.
+    """
+    try:
+        return access.set_policy(dataset_id, body)
+    except access.AccessRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @datasets_router.get("/{dataset_id}/thumbnail.png", response_class=FileResponse)

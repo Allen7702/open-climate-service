@@ -475,7 +475,7 @@ def registered_collections() -> dict[str, ArtifactRecord]:
 
 
 def list_feature_collections() -> FeatureCollectionListResponse:
-    """Return every registered feature collection.
+    """Return every registered feature collection, and the restricted ones the reader may only name.
 
     Templates are loaded once for the whole listing, avoiding one registry scan per collection.
     """
@@ -485,7 +485,8 @@ def list_feature_collections() -> FeatureCollectionListResponse:
         items=[
             _build_record(collection_id, record, templates.get(record.dataset_id, {}))
             for collection_id, record in collections.items()
-        ]
+        ],
+        restricted=ingestion_services.unreadable_datasets({ArtifactFormat.GEOPARQUET}),
     )
 
 

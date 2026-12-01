@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from open_geo_service.auth.middleware import principal_of
 from open_geo_service.auth.tokens import access_settings
+from open_geo_service.ingestions import access
 from open_geo_service.openeo import collections as collections_service
 from open_geo_service.openeo import processes as processes_service
 from open_geo_service.openeo import workflows as workflow_store
@@ -305,6 +306,17 @@ def _owned_job_id(job_id: str, request: Request) -> str:
 OwnedJobId = Annotated[str, Depends(_owned_job_id)]
 
 
+def _readable_results_job_id(job_id: str, request: Request) -> str:
+    """The job id, once the caller owns the job and may still read every dataset its result was made from."""
+    principal = principal_of(request)
+    record = get_openeo_job_service().get_job_or_404(job_id, visible_to=principal)
+    access.require_readable_inputs(record.inputs, principal)
+    return job_id
+
+
+ResultsJobId = Annotated[str, Depends(_readable_results_job_id)]
+
+
 @jobs_router.get("", response_model=OpenEOJobListResponse)
 def list_jobs(request: Request) -> OpenEOJobListResponse:
     """Return the caller's openEO jobs, or every job for an operator."""
@@ -348,7 +360,7 @@ def start_job(job_id: OwnedJobId) -> Response:
 
 
 @jobs_router.get("/{job_id}/results", response_model=OpenEOJobResults)
-def get_results(job_id: OwnedJobId) -> OpenEOJobResults:
+def get_results(job_id: ResultsJobId) -> OpenEOJobResults:
     """Return result links for a finished job."""
     return get_openeo_job_service().get_results(job_id)
 
@@ -388,7 +400,7 @@ def _require_finished_job(job_id: str) -> None:
 
 
 @jobs_router.get("/{job_id}/results/result.geojson")
-def download_geojson_result(job_id: OwnedJobId) -> FileResponse:
+def download_geojson_result(job_id: ResultsJobId) -> FileResponse:
     """Serve the GeoJSON result file for a finished batch job."""
     from open_geo_service.openeo.jobs import _JOBS_DIR
 
@@ -400,7 +412,7 @@ def download_geojson_result(job_id: OwnedJobId) -> FileResponse:
 
 
 @jobs_router.get("/{job_id}/results/result.zarr/{zarr_path:path}")
-def download_zarr_chunk(job_id: OwnedJobId, zarr_path: str) -> FileResponse:
+def download_zarr_chunk(job_id: ResultsJobId, zarr_path: str) -> FileResponse:
     """Serve one file from within the Zarr result store (chunk or metadata)."""
     from open_geo_service.openeo.jobs import _JOBS_DIR
 
@@ -444,7 +456,7 @@ def _json_tabular_payload_response(frame: Any, options: dict[str, Any]) -> JSONR
 
 
 @jobs_router.get("/{job_id}/results/{filename}")
-def download_result_file(job_id: OwnedJobId, filename: str) -> FileResponse:
+def download_result_file(job_id: ResultsJobId, filename: str) -> FileResponse:
     """Serve a result file (NetCDF, GeoTIFF, PNG, CSV, GeoParquet) for a finished batch job."""
     from open_geo_service.openeo.jobs import _JOBS_DIR
 

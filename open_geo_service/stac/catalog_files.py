@@ -27,6 +27,7 @@ from starlette.requests import Request
 from open_geo_service import storage, writer_lease
 from open_geo_service.features import services as features_services
 from open_geo_service.features import tiles
+from open_geo_service.ingestions import access
 from open_geo_service.ingestions import services as ingestion_services
 from open_geo_service.ingestions.schemas import ArtifactFormat, ArtifactRecord
 from open_geo_service.shared import layout
@@ -134,8 +135,15 @@ def retry_catalog_if_behind() -> None:
 
 
 def catalog_documents() -> dict[str, portolan.Document]:
-    """Every document of the catalog, keyed by its path in `catalog/`, from one reading of the records."""
-    with ingestion_services.reading_published_records(stac_services._eligible_artifacts_by_dataset()) as published:
+    """Every document of the catalog, keyed by its path in `catalog/`, from one reading of the records.
+
+    Written for every reader alike, so read as the instance: it lists a restricted dataset, marked
+    as needing sign-in, and `served_file` serves its folder to its readers only.
+    """
+    with (
+        access.reading_as(None),
+        ingestion_services.reading_published_records(stac_services._eligible_artifacts_by_dataset()) as published,
+    ):
         return _catalog_documents(published)
 
 
@@ -392,6 +400,9 @@ def served_file(path: str) -> tuple[Path, str]:
     target = layout.catalog_root().joinpath(*parts)
     if path.startswith("/") or "\\" in path or ".." in parts:
         raise HTTPException(status_code=404, detail=f"No file '{path}' in the catalog")
+    if len(parts) > 2:
+        # A restricted dataset's folder is served to its readers only (`access.py`).
+        access.require_readable(parts[1])
     unpublished = len(parts) > 2 and not storage.exists(layout.catalog_root().joinpath(*parts[:2], "collection.json"))
     if unpublished or not storage.exists(target):
         raise HTTPException(status_code=404, detail=f"No file '{path}' in the catalog")

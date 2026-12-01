@@ -243,11 +243,60 @@ connections are unchanged.
 
 ## Private data
 
-Per-dataset access will use signed links, which work in QGIS, Python and browser readers alike,
-where a cookie would serve only the Open Geo Service web interface. A Zarr store gets one signed path prefix,
-carried in the path because Zarr clients build chunk URLs by appending to the store path and drop
-a query string. PMTiles, GeoParquet and thumbnails get short-lived signed URLs. This waits until
-a dataset needs it.
+An operator can restrict any dataset, a raster, a feature collection or a table, to named readers
+(`PUT /datasets/{id}/access`). Operators always read it; the readers are principal ids as `GET /me`
+gives them. Anyone else sees only its id and title, in the catalog and in the `restricted` list of
+`/datasets` and `/features`, and is refused everything else: `401` before signing in, `403` after.
+So a restricted dataset's id and title are public; choose them accordingly. The policy belongs
+to the dataset id, so every version, sync and republish keeps it, and it can be set before
+anything is ingested under the id, so the first version is never public. It lives beside the
+records, in `artifacts/access.json`. Reads stay gated for the whole instance as before
+(`require_for_read`); a restriction narrows them further for one dataset.
+
+One check, `refusal` in `ingestions/access.py`, a function of the caller and a dataset id, decides
+every read, so a proxy's check endpoint or a bucket credential issuer (CLIM-2054) can ask it too.
+It is asked of the reader of the work being done:
+
+- a request is read as its caller: every route that names a dataset in its path (`/datasets`,
+  `/zarr`, `/icechunk`, `/features`, `/tables`, openEO `/collections`), the dataset's folder under
+  `/stac`, `load_collection` and `load_features`, and MCP, whose tools call those routes. The openEO
+  `/collections` listing leaves out what the caller may not read, since an openEO collection has no
+  id-and-title form. An ingestion or sync job's details (`/ingestions/jobs/{id}`) are checked
+  against the dataset it writes;
+- a batch job is read as its owner, with the owner's current grants, so a job recovered after its
+  owner lost access can no longer read the dataset;
+- the instance's own work (the scheduler, the pipeline runner, the catalog writer) reads everything.
+
+A result keeps the restrictions of the data it was made from, as they are now. A job notes every
+dataset it loads (`load_collection`, `load_features`), and its results are served only to a
+caller who may read every one of them under their current policies, so restricting an input
+later, or removing a reader, withdraws the results already held. Carrying such data to others is
+refused while any input is restricted, for operators too (`refuse_carrying`): publishing a result
+to a dataset, rendering an export, delivering a saved export, and a pipeline's dry run, which
+stops before rendering, so the destination receives nothing. A stored dry run records what it
+loaded, failed or not, and shows more than whether it passed (its values, periods, sample,
+destination report and error message) only to who may read every one of them. A job or dry run that recorded no inputs, from before they were noted, is held to every
+restricted dataset. Delivery to an outside system comes with
+the first one that needs it, with a decision per pipeline and connection, and an output's readers
+no wider than its inputs'.
+
+The written catalog stays one set of files for every reader, and lists every published dataset.
+A restricted one is marked with the STAC Authentication extension: its `child` link and its
+collection's links and assets carry `auth:refs`, and its README entry says it is restricted. Its
+folder, `catalog/{kind}/{id}/`, is served through the check only. Answers to signed-in
+callers are marked `Cache-Control: private` while any dataset is restricted.
+
+A restriction would admit everyone while authentication is off, since every caller then has the
+operator tier. So setting one is refused then, and an instance with restricted datasets refuses to
+start without authentication.
+
+Browser map readers and object storage come later. Signed links work in QGIS, Python and browser
+readers alike, where a cookie serves only the Open Geo Service web interface: a Zarr store gets one
+signed path prefix, carried in the path because Zarr clients build chunk URLs by appending to the
+store path and drop a query string, and PMTiles, GeoParquet and thumbnails get short-lived signed
+URLs. A bucket gets the prefix-scoped credentials described in CLIM-2054. A STAC Browser on the
+instance's own origin sends the session cookie, so it shows a restricted collection's thumbnail
+to its readers without them.
 
 ## Limits
 
@@ -267,7 +316,7 @@ Each step ships on its own and is useful alone; no later step redoes an earlier 
    use an established library, such as Authlib, rather than code of our own; the session
    handling from step 2 is reconsidered then, to keep one mechanism.
 5. Operator grants for people, then per-principal quotas (CLIM-2074).
-6. Per-dataset access with signed links.
+6. Per-dataset access: restricted reads and private results, then signed links.
 7. DHIS2 routes, for the operations the first DHIS2 app names.
 
 ## Open questions

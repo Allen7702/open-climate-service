@@ -14,6 +14,7 @@ import jsonschema
 
 from open_geo_service.exports.base import BaseExportPlugin, DestinationContext, PipelineDataset
 from open_geo_service.exports.manifest import plugin_identity
+from open_geo_service.ingestions import access
 from open_geo_service.pipelines import workflow as workflow_binding
 from open_geo_service.pipelines.schemas import (
     Check,
@@ -401,11 +402,12 @@ def dry_run_pipeline(record: PipelineRecord, start: str, end: str) -> DryRunResu
     spec = record.spec
     ran_at = utc_now().isoformat()
     digest: str | None = None
+    inputs: set[str] = set()
     try:
         bound = workflow_binding.bind(spec.workflow)
         digest = bindings_digest(spec, bound)
         plugin = destination_plugin(spec)
-        resolved, rendered = _render(spec, bound, plugin, start, end)
+        resolved, rendered = _render(spec, bound, plugin, start, end, inputs)
         report: dict[str, Any] | None = None
         if plugin.supports_delivery and plugin.supports_dry_run:
             # The same target binding a saved export records in its manifest and delivers to.
@@ -418,7 +420,7 @@ def dry_run_pipeline(record: PipelineRecord, start: str, end: str) -> DryRunResu
         detail = getattr(exc, "detail", None)
         message = str(detail) if detail else str(exc) or type(exc).__name__
         logger.info("Pipeline '%s' dry run failed: %s", spec.id, message)
-        return DryRunResult(ran_at=ran_at, start=start, end=end, bindings=digest, error=message)
+        return DryRunResult(ran_at=ran_at, start=start, end=end, bindings=digest, error=message, inputs=sorted(inputs))
     return DryRunResult(
         ran_at=ran_at,
         start=start,
@@ -434,16 +436,18 @@ def dry_run_pipeline(record: PipelineRecord, start: str, end: str) -> DryRunResu
         ),
         report=report,
         rendered_only=report is None,
+        inputs=sorted(inputs),
     )
 
 
 def _render(
-    spec: PipelineSpec, bound: BoundWorkflow, plugin: BaseExportPlugin, start: str, end: str
+    spec: PipelineSpec, bound: BoundWorkflow, plugin: BaseExportPlugin, start: str, end: str, inputs: set[str]
 ) -> tuple[Any, Any]:
     """Execute the run graph and render it through the export definition compiled for this spec.
 
     The definition is resolved directly rather than by name, so a draft dry-runs exactly what
-    it would save, before its export is resolvable by other jobs.
+    it would save, before its export is resolvable by other jobs. Adds the datasets the graph
+    loads to *inputs*.
     """
     from open_geo_service.exports.service import render_resolved_export, resolve_export_definition
     from open_geo_service.openeo import execution
@@ -453,7 +457,14 @@ def _render(
     process, _ = workflow_binding.build_process(
         spec.workflow, bound, start=start, end=end, save_format=plugin.format, export_id=spec.id
     )
-    envelope = execution.run_process_graph(process)
+    with access.noting_reads() as loaded:
+        try:
+            envelope = execution.run_process_graph(process)
+        finally:
+            # Kept when the graph fails too, so a failed dry run's message is held to them as well.
+            inputs.update(loaded)
+    # Before rendering, so a restricted input's data reaches neither the destination nor the sample.
+    access.refuse_carrying(loaded)
     if not isinstance(envelope, SaveResultEnvelope):
         raise TypeError("pipeline graph did not return a save_result envelope")
     if envelope.provenance is None:

@@ -21,6 +21,7 @@ import xarray as xr
 from fastapi.testclient import TestClient
 
 from open_geo_service import config as api_config
+from open_geo_service.auth.tokens import Principal, Tier
 from open_geo_service.exports import dhis2_destination
 from open_geo_service.exports.base import (
     BaseExportPlugin,
@@ -33,8 +34,10 @@ from open_geo_service.exports.base import (
     SettingsFormSection,
 )
 from open_geo_service.features.services import registered_collections as _registered_collections
+from open_geo_service.ingestions import access
 from open_geo_service.openeo import workflows as workflow_store
 from open_geo_service.pipelines import forms, runner, service, store
+from open_geo_service.pipelines import views as pipeline_views
 from open_geo_service.pipelines import workflow as workflow_binding
 from open_geo_service.pipelines.schemas import (
     Check,
@@ -1062,6 +1065,9 @@ def executed(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     def run(process: dict[str, Any]) -> Any:
         graphs.append(process)
+        # As load_collection does: the bound collection, and one the workflow names itself.
+        access.load("rain_monthly")
+        access.load("population")
         return _envelope(_frame())
 
     monkeypatch.setattr(execution, "run_process_graph", run)
@@ -1092,6 +1098,41 @@ def test_dry_run_executes_the_run_graph_and_folds_the_report(
     assert graph["workflow__load"]["arguments"]["temporal_extent"] == ["2025-01-01", "2025-02-28"]
     assert graph["save"]["arguments"]["data"] == {"from_node": "workflow__zonal"}
     assert result.bindings == service.bindings_digest(record.spec, workflow_binding.bind(record.spec.workflow))
+
+    assert result.inputs == ["population", "rain_monthly"]
+
+    # Once an input is restricted, even one the workflow names itself rather than binds, a dry run
+    # sends nothing, and a stored one shows its sample and report only to who may read them all.
+    # One that recorded no inputs is held to every restricted dataset.
+    restricted = {"population": access.DatasetAccess(mode="restricted")}
+    monkeypatch.setattr(access, "restricted_datasets", lambda: restricted)
+    refused = service.dry_run_pipeline(record, "2025-01-01", "2025-02-28")
+    assert refused.error is not None and "restricted datasets (population)" in refused.error
+    assert len(client.posts) == 1
+    for stored in (result, result.model_copy(update={"inputs": None})):
+        record = record.model_copy(update={"dry_run": stored})
+        with access.reading_as(Principal(id="token:reader", tier=Tier.AUTHENTICATED)):
+            hidden = pipeline_views.readable_dry_run(record)
+        assert hidden is not None and hidden.withheld and hidden.error is None
+        assert (hidden.values, hidden.periods, hidden.sample, hidden.report) == (0, [], [], None)
+        assert pipeline_views.readable_dry_run(record) == stored
+
+    # A graph that fails after loading keeps its inputs, so its message, which can name units and
+    # periods, is held to them too.
+    from open_geo_service.openeo import execution
+
+    def fail(process: dict[str, Any]) -> Any:
+        access.load("population")
+        raise ValueError("duplicate value for Bo in 202501")
+
+    monkeypatch.setattr(execution, "run_process_graph", fail)
+    monkeypatch.setattr(access, "restricted_datasets", dict)
+    failed = service.dry_run_pipeline(record, "2025-01-01", "2025-02-28")
+    assert failed.inputs == ["population"] and failed.error is not None and "Bo" in failed.error
+    monkeypatch.setattr(access, "restricted_datasets", lambda: restricted)
+    with access.reading_as(Principal(id="token:reader", tier=Tier.AUTHENTICATED)):
+        hidden = pipeline_views.readable_dry_run(record.model_copy(update={"dry_run": failed}))
+    assert hidden is not None and hidden.error == pipeline_views.WITHHELD_FAILURE
 
 
 def test_dry_run_applies_the_export_data_cadence_gate(instance: None, monkeypatch: pytest.MonkeyPatch) -> None:

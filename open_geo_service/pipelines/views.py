@@ -9,11 +9,13 @@ from __future__ import annotations
 from typing import Any
 
 from open_geo_service.exports.base import BaseExportPlugin
+from open_geo_service.ingestions import access
 from open_geo_service.openeo import workflows as workflow_registry
 from open_geo_service.pipelines import runner, service
 from open_geo_service.pipelines import workflow as workflow_binding
 from open_geo_service.pipelines.schemas import (
     DestinationSetting,
+    DryRunResult,
     PipelineDestinationView,
     PipelineInput,
     PipelineRecord,
@@ -85,6 +87,33 @@ def _destination(record: PipelineRecord) -> PipelineDestinationView:
     )
 
 
+WITHHELD_FAILURE = "the dry run failed; its message is withheld, since it read a restricted dataset you may not read"
+
+
+def readable_dry_run(record: PipelineRecord) -> DryRunResult | None:
+    """The last dry run, reduced to its operational status unless the viewer may read its inputs.
+
+    Its inputs are every dataset it loaded, under their current policies. A dry run of a
+    restricted input is refused, but one stored before the restriction would otherwise show its
+    values on the pipeline's pages. A dry run that recorded no inputs is held to every restricted
+    dataset.
+    """
+    dry_run = record.dry_run
+    if dry_run is None or access.readable_inputs(dry_run.inputs):
+        return dry_run
+    # Only its operational status: counts, periods and error messages can describe the data too.
+    return DryRunResult(
+        ran_at=dry_run.ran_at,
+        start=dry_run.start,
+        end=dry_run.end,
+        bindings=dry_run.bindings,
+        rendered_only=dry_run.rendered_only,
+        error=WITHHELD_FAILURE if dry_run.error is not None else None,
+        inputs=dry_run.inputs,
+        withheld=True,
+    )
+
+
 def pipeline_view(record: PipelineRecord, mount: str, names: Names) -> PipelineView:
     """The pipeline with its inputs, workflow, destination, trigger and latest run; links carry ``mount``."""
     spec = record.spec
@@ -109,7 +138,7 @@ def pipeline_view(record: PipelineRecord, mount: str, names: Names) -> PipelineV
         **record.model_dump(include={"spec", "revision", "created_at", "updated_at", "automation_since"}),
         approved=service.approved(record),
         validation=record.validation,
-        dry_run=record.dry_run,
+        dry_run=readable_dry_run(record),
         events=record.events,
         trigger=PipelineTrigger(
             policy=spec.delivery.policy,

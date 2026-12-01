@@ -14,6 +14,7 @@ from fastapi import Request
 from open_geo_service.data_registry.services import datasets as registry_datasets
 from open_geo_service.features import store
 from open_geo_service.features import templates as feature_templates
+from open_geo_service.ingestions import access
 from open_geo_service.ingestions.schemas import ArtifactFormat, ArtifactRecord
 from open_geo_service.shared import layout
 from open_geo_service.shared.licences import parse_licence
@@ -54,8 +55,10 @@ def subcatalog_readme(kind: layout.Kind, request: Request) -> str:
 
 
 def _collection_list(kind: layout.Kind, artifacts: dict[str, ArtifactRecord], request: Request) -> list[str]:
+    restricted = access.restricted_datasets()
     return [
         f"- [{artifact.dataset_name}]({absolute_url(request, services.collection_path(kind, dataset_id))})"
+        + (" (restricted: sign in as one of its readers)" if dataset_id in restricted else "")
         for dataset_id, artifact in artifacts.items()
         if layout.kind_of(artifact.format) is kind
     ]

@@ -4,7 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from open_geo_service.ingestions.schemas import ArtifactCoverage, ArtifactVersion
+from open_geo_service.ingestions.schemas import ArtifactCoverage, ArtifactVersion, RestrictedDataset
 from open_geo_service.shared.licences import STAC_LICENSE_OTHER
 
 
@@ -77,5 +77,13 @@ class FeatureCollectionListResponse(BaseModel):
             "Feature collections registered in this Open Geo Service instance. A GeoParquet "
             "file in the store directory that nothing registered is not one of these: the listing "
             "reads records, never the filesystem."
+        ),
+    )
+
+    restricted: list[RestrictedDataset] = Field(
+        default_factory=list,
+        description=(
+            "Restricted feature collections the caller may not read, by id and title only; "
+            "reading them needs sign-in as one of their readers."
         ),
     )
