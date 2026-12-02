@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, Response
 
 from open_geo_service import storage
 from open_geo_service.stac import catalog_files
+from open_geo_service.storage import headers
 
 router = APIRouter()
 
@@ -22,6 +23,4 @@ router = APIRouter()
 def get_stac_file(path: str) -> Response:
     """A document of the STAC catalog, or a dataset's data file, at its path in the catalog."""
     file, media_type = catalog_files.served_file(path)
-    return storage.file_response(
-        file, media_type=media_type, headers={"Cache-Control": catalog_files.cache_control(file)}
-    )
+    return storage.file_response(file, media_type=media_type, headers={"Cache-Control": headers.cache_control(file)})

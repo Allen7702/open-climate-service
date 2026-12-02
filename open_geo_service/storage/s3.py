@@ -27,6 +27,7 @@ from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
 from open_geo_service import writer_lease
+from open_geo_service.storage import headers
 from open_geo_service.storage.local import Listed
 
 _KEYS = {
@@ -118,8 +119,9 @@ class S3Objects:
     def put(self, key: str, data: bytes, *, create: bool = False) -> None:
         """Write *data* at *key*."""
         try:
+            attributes = headers.object_attributes(key)
             with writer_lease.bucket_write():
-                obstore.put(self.store, key, data, mode="create" if create else "overwrite")
+                obstore.put(self.store, key, data, attributes=attributes, mode="create" if create else "overwrite")
         except obstore.exceptions.AlreadyExistsError as exc:
             raise FileExistsError(key) from exc
 
@@ -130,7 +132,7 @@ class S3Objects:
         a reader never sees part of it.
         """
         with writer_lease.bucket_write():
-            obstore.put(self.store, key, source)
+            obstore.put(self.store, key, source, attributes=headers.object_attributes(key))
         source.unlink(missing_ok=True)
 
     def stat(self, key: str) -> Listed | None:

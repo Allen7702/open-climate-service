@@ -15,10 +15,12 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Protocol
 
+from open_geo_service.storage import headers
+
 DOCUMENT_NAMES = frozenset({"catalog.json", "collection.json", "README.md", "AGENTS.md"})
 """The file names of the documents a catalog is made of; every other file is data."""
 
-STYLES = "styles"
+STYLES = headers.STYLES_FOLDER
 """The folder of a collection that holds its MapLibre styles, as Portolan places them beside PMTiles."""
 
 Document = Mapping[str, Any] | str

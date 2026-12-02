@@ -20,11 +20,11 @@ from uuid import uuid4
 from open_geo_service import storage
 from open_geo_service.shared import geoparquet, layout
 from open_geo_service.shared.crs import canonical_crs_code
+from open_geo_service.storage.headers import PMTILES_MEDIA_TYPE as PMTILES_MEDIA_TYPE
+from open_geo_service.storage.headers import STYLE_MEDIA_TYPE as STYLE_MEDIA_TYPE
 
 logger = logging.getLogger(__name__)
 
-PMTILES_MEDIA_TYPE = "application/vnd.pmtiles"
-STYLE_MEDIA_TYPE = "application/vnd.mapbox.style+json"
 
 TILE_LAYER = "features"
 """The MVT layer name. One name for every collection, so the viewer never has to look it up."""

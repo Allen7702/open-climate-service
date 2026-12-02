@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import obstore
 import pandas as pd
 import pytest
 import xarray as xr
@@ -45,6 +46,7 @@ from open_geo_service.main import app
 from open_geo_service.shared import layout, versions
 from open_geo_service.stac import catalog_files
 from open_geo_service.stac import services as stac_services
+from open_geo_service.storage.s3 import S3Objects
 from open_geo_service.tables import store as table_store
 
 PUBLIC = "https://geo.example.org"
@@ -436,6 +438,15 @@ def test_stac_serves_the_folder_as_a_static_host_would(
     assert client.get("/stac/../artifacts/records.json").status_code == 404
     assert client.get("/stac/rasters/%2E%2E/%2E%2E/artifacts/records.json").status_code == 404
     if storage_backend == "s3":
+        # Read from the bucket directly, each file the writer put has the headers `/stac` sends.
+        written = ("catalog.json", "README.md", "vectors/districts/styles/default.json")
+        for path in (*written, f"vectors/districts/{data_file.name}"):
+            store, key = storage.locate(data / "catalog" / path)
+            assert isinstance(store, S3Objects)
+            stored = obstore.get(store.store, key).attributes
+            sent = client.head(f"/stac/{path}").headers
+            expected = (sent["content-type"], sent["cache-control"])
+            assert (stored.get("Content-Type"), stored.get("Cache-Control")) == expected, path
         return
     # A kind folder on another disk, linked into the catalog, is served as any other.
     elsewhere = data.parent / "big-disk" / "rasters"

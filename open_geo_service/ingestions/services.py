@@ -93,6 +93,7 @@ from open_geo_service.shared.time import (
     utc_today,
 )
 from open_geo_service.shared.urls import path_segment as _segment
+from open_geo_service.storage import headers
 from open_geo_service.streaming.orchestrator import run_static_ingest_sync, run_streaming_ingest_sync
 from open_geo_service.streaming.protocol import IngestionPlugin, StaticIngestionPlugin, close_ingestion_plugin
 from open_geo_service.streaming.store import (
@@ -2481,12 +2482,6 @@ def get_dataset_zarr_store_file_or_404(
     )
 
 
-# Icechunk names every file in these by its id and never rewrites one, so a browser can keep it.
-# Anything else, the `repo` file above all, changes when a branch moves (CLIM-1580).
-IMMUTABLE_ICECHUNK_FOLDERS = frozenset({"chunks", "manifests", "snapshots", "transactions"})
-IMMUTABLE_CACHE = "max-age=31536000, immutable"
-
-
 def serve_icechunk_file(dataset_id: str, file_path: str) -> Response:
     """Serve a raw Icechunk store file for native SDK access via icechunk.http_storage()."""
     artifact = _get_latest_published_icechunk_artifact(dataset_id)
@@ -2511,7 +2506,7 @@ def serve_icechunk_file(dataset_id: str, file_path: str) -> Response:
         except icechunk.RefNotFoundError as exc:
             raise HTTPException(status_code=404, detail="Icechunk store has no readable branch") from exc
 
-    cache = IMMUTABLE_CACHE if top in IMMUTABLE_ICECHUNK_FOLDERS else "no-cache"
+    cache = headers.IMMUTABLE_CACHE if top in headers.IMMUTABLE_ICECHUNK_FOLDERS else headers.REVALIDATE
     return storage.file_response(full_path, media_type="application/octet-stream", headers={"Cache-Control": cache})
 
 

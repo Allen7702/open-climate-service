@@ -92,6 +92,13 @@ write is decided by the bucket's conditional write, which the server has to supp
 which the tests run against, does. GeoService still serves `/stac`, `/zarr`, `/icechunk` and
 the file downloads from the bucket.
 
+Each file GeoService writes is stored with the `Content-Type` and `Cache-Control` that `/stac`
+sends for it, so a client reading the bucket directly gets the same. The headers are set when an
+object is written: an object already in the bucket keeps the ones it was written with until it
+is replaced, and data files are never rewritten. Icechunk writes its own
+objects without them: a CDN in front of the bucket should mark an Icechunk store's `chunks/`,
+`manifests/`, `snapshots/` and `transactions/` immutable and revalidate the rest.
+
 One writer per bucket holds across machines: the writer also holds a lease object,
 `writer.json` beside `catalog/` under the prefix (see the instance guide, "One writer per
 instance"). `migrate_layout` moves a local data folder only. The tests run against RustFS in

@@ -31,10 +31,10 @@ from open_geo_service.ingestions import access
 from open_geo_service.ingestions import services as ingestion_services
 from open_geo_service.ingestions.schemas import ArtifactFormat, ArtifactRecord
 from open_geo_service.shared import layout
-from open_geo_service.shared.geoparquet import PARQUET_MEDIA_TYPE
 from open_geo_service.shared.urls import absolute_base, configured_base, configured_root_path
 from open_geo_service.stac import documents, portolan
 from open_geo_service.stac import services as stac_services
+from open_geo_service.storage import headers
 
 logger = logging.getLogger(__name__)
 
@@ -364,28 +364,6 @@ RELATIVE_PATHS_NOTE = (
 )
 
 
-_MEDIA_TYPES = {
-    ".json": "application/json",
-    ".md": stac_services.MARKDOWN_MEDIA_TYPE,
-    ".parquet": PARQUET_MEDIA_TYPE,
-    ".pmtiles": tiles.PMTILES_MEDIA_TYPE,
-    ".png": "image/png",
-}
-
-
-def cache_control(file: Path) -> str:
-    """Immutable for an Icechunk store's write-once files; revalidated for everything else here.
-
-    The documents change with every records write and a store's `repo` file with every commit,
-    as `/icechunk` serves them (`ingestions.services.serve_icechunk_file`).
-    """
-    parts = file.parts
-    for index, part in enumerate(parts[:-1]):
-        if part.endswith(".icechunk") and parts[index + 1] in ingestion_services.IMMUTABLE_ICECHUNK_FOLDERS:
-            return ingestion_services.IMMUTABLE_CACHE
-    return "no-cache"
-
-
 def served_file(path: str) -> tuple[Path, str]:
     """The file at *path* in `catalog/` and its media type, or 404, as a static host of the folder serves it.
 
@@ -406,6 +384,4 @@ def served_file(path: str) -> tuple[Path, str]:
     unpublished = len(parts) > 2 and not storage.exists(layout.catalog_root().joinpath(*parts[:2], "collection.json"))
     if unpublished or not storage.exists(target):
         raise HTTPException(status_code=404, detail=f"No file '{path}' in the catalog")
-    if target.parent.name == portolan.STYLES and target.suffix == ".json":
-        return target, tiles.STYLE_MEDIA_TYPE
-    return target, _MEDIA_TYPES.get(target.suffix, "application/octet-stream")
+    return target, headers.media_type(path)
