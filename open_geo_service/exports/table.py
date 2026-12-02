@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -26,7 +27,8 @@ from open_geo_service.exports.base import (
     SettingsFormField,
 )
 from open_geo_service.exports.report import ExportOutcome, ExportReport
-from open_geo_service.ingestions.schemas import ArtifactProvenance
+from open_geo_service.ingestions.schemas import ArtifactProvenance, ArtifactRecord
+from open_geo_service.jobs.models import JobEventDraft
 from open_geo_service.shared.geoparquet import PARQUET_COMPRESSION, PARQUET_MEDIA_TYPE
 from open_geo_service.shared.urls import ID_RULE, SEGMENT_SAFE_ID_PATTERN, require_segment_safe_id
 from open_geo_service.shared.vectors import GEOMETRY_FIELD, SPATIAL_REDUCER_ATTR
@@ -291,6 +293,7 @@ class TableExportPlugin(BaseExportPlugin):
         }
         outcome = ExportOutcome.DRY_RUN if dry_run else ExportOutcome.SUCCESS
         message: str | None = None
+        update = None if dry_run or context is None else _Update(context, str(arguments["dataset_id"]))
         try:
             arguments["collection_version"] = _version_read(context, collection_id) or rendered_for
             arguments["computed_at"] = _computed_at(context)
@@ -308,7 +311,10 @@ class TableExportPlugin(BaseExportPlugin):
                     period_type=period_type,
                     provenance=_provenance(context),
                     pipeline_id=context.export_id if context else None,
+                    on_write_planned=update.planned if update else None,
                 )
+                if update:
+                    update.finish()
         except ValueError as exc:
             outcome, message = ExportOutcome.REJECTED, str(exc)
         accepted = len(rows) if outcome is not ExportOutcome.REJECTED else 0
@@ -355,6 +361,84 @@ def _require_no_other_pipeline(dataset_id: str, pipeline_id: str) -> None:
                 f"pipeline '{record.spec.id}' writes table dataset '{dataset_id}'; "
                 "give each pipeline its own table dataset"
             )
+
+
+TABLE_WRITE_EVENT_ACTION = "merge"
+"""`action` of the update event a delivery to a table dataset emits: its rows were merged in."""
+
+
+_UPDATE_MARKER = "table_update_planned"
+"""Checkpoint key listing each attempt's write: the file it committed and the periods it changed.
+
+Saved with the file written and before a record names it. A recovered delivery whose earlier
+attempt committed and died before its event was kept owes that attempt's periods; a record that
+names the file, as its own or one it replaced, shows it committed. A file no record names was
+never committed, so it owes nothing, whatever wrote the table since.
+
+A replaced file is named only for the grace period (`versions.needed_keys`): a delivery recovered
+after a later write's grace period ran out takes its committed attempt for an uncommitted one.
+"""
+# Closed once records live in the state database with the jobs (CLIM-1329): the record and its
+# event are then written in one transaction, and nothing is left to recover.
+
+
+class _Update:
+    """The `dataset.updated` event one delivery owes the table, over every attempt, recorded on its context."""
+
+    def __init__(self, context: DeliveryContext, dataset_id: str) -> None:
+        from open_geo_service import storage
+        from open_geo_service.shared.versions import needed_keys
+        from open_geo_service.tables import store
+
+        self.context, self.dataset_id = context, dataset_id
+        earlier = context.load_checkpoint(_UPDATE_MARKER) or {}
+        self.writes: list[dict[str, Any]] = list(earlier.get("writes", []))
+        current = store.latest_record(dataset_id)
+        committed = needed_keys(current) if current is not None else set()
+        self.periods: set[str] = {
+            day for write in self.writes if storage.key(write["file"]) in committed for day in write["periods"]
+        }
+        self.written: list[str] = []
+
+    def planned(self, periods: list[date] | None, file: Path) -> None:
+        """Note an attempt's write, with its file written and before a record names it (`tables.store.write_rows`)."""
+        self.written = [day.isoformat() for day in periods or []]
+        self.writes.append({"file": str(file), "periods": self.written})
+        self.context.save_checkpoint(_UPDATE_MARKER, {"writes": self.writes})
+
+    def finish(self) -> None:
+        """Record the event for every committed write's changed periods, this attempt's and earlier ones'.
+
+        Periods are one set, so the ranges never overlap.
+        """
+        from open_geo_service.tables import store
+
+        periods = self.periods | set(self.written)
+        current = store.latest_record(self.dataset_id)
+        if periods and current is not None:
+            starts = [date.fromisoformat(day) for day in periods]
+            ranges = store.period_ranges(starts, current.period_type)
+            self.context.record_event(_update_event(current, ranges, self.context.source_job_id))
+
+
+def _update_event(record: ArtifactRecord, changes: list[tuple[str, str]], producer_job_id: str | None) -> JobEventDraft:
+    """The `dataset.updated` event for a delivery that changed the rows of *changes* (docs/workflow_automation.md).
+
+    *producer_job_id* is the job whose result the delivery wrote. The record's own producer is the
+    latest write's, which, for a recovered delivery, may be a later one's.
+    """
+    from open_geo_service.ingestions.processes import dataset_update_event
+
+    temporal = record.coverage.temporal
+    return dataset_update_event(
+        dataset_id=record.dataset_id,
+        artifact_id=record.artifact_id,
+        action=TABLE_WRITE_EVENT_ACTION,
+        changes=changes,
+        coverage_start=temporal.start,
+        coverage_end=temporal.end,
+        producer_job_id=producer_job_id or (record.provenance.producer_job_id if record.provenance else None),
+    )
 
 
 def _computed_at(context: DeliveryContext | None) -> datetime | None:

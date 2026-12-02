@@ -12,6 +12,7 @@ from open_geo_service import config
 from open_geo_service.exports.base import DeliveryContext
 from open_geo_service.exports.delivery_input import VerifiedExport, lease_export_input
 from open_geo_service.exports.report import ExportOutcome, ExportReport
+from open_geo_service.jobs.models import JobEventDraft, JobExecutionResult
 from open_geo_service.shared.persistence import AlreadyLocked, try_index_lock
 from open_geo_service.shared.provenance import json_digest
 
@@ -39,6 +40,7 @@ class JobDeliveryContext:
         self.source_job_id = source_job_id
         self.source_provenance = source_provenance
         self.export_id = export_id
+        self.events: list[JobEventDraft] = []
         self._on_progress = on_progress
         self._is_cancel_requested = is_cancel_requested
         self._save_cursor = save_cursor
@@ -60,6 +62,9 @@ class JobDeliveryContext:
         checkpoints = dict(checkpoints) if isinstance(checkpoints, dict) else {}
         checkpoints[key] = state
         self._save_cursor({**cursor, "delivery_checkpoints": checkpoints})
+
+    def record_event(self, event: JobEventDraft) -> None:
+        self.events.append(event)
 
     def load_checkpoint(self, key: str) -> dict[str, Any] | None:
         if self._load_cursor is None:
@@ -86,11 +91,12 @@ def deliver_named_export(
     save_cursor: Any = None,
     load_cursor: Any = None,
     expected_manifest_sha256: str | None = None,
-) -> dict[str, Any]:
+) -> JobExecutionResult:
     """Send a completed source job's saved payload through its export plugin.
 
     Module-level so the native job store can re-import it on restart. Runs on the
-    native job thread; the source result lease is held for the entire send.
+    native job thread; the source result lease is held for the entire send. Returns the
+    report, with the events the plugin recorded.
     """
     if on_progress is not None:
         on_progress(0, 1, "Delivering export")
@@ -125,7 +131,7 @@ def deliver_named_export(
         from open_geo_service.jobs.models import JobCancelledError
 
         raise JobCancelledError("Export delivery was cancelled", result=report.model_dump(mode="json"))
-    return report.model_dump(mode="json")
+    return JobExecutionResult(result=report.model_dump(mode="json"), events=context.events)
 
 
 def _deliver(verified: VerifiedExport, export_id: str, dry_run: bool, context: DeliveryContext) -> ExportReport:

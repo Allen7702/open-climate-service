@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import AbstractContextManager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -114,6 +114,7 @@ def write_rows(
     collection_version: str | None = None,
     computed_at: datetime | None = None,
     pipeline_id: str | None = None,
+    on_write_planned: Callable[[list[date] | None, Path], None] | None = None,
 ) -> ArtifactRecord:
     """Check *rows* with `check_rows`, merge them into the dataset's file and register the dataset.
 
@@ -125,6 +126,12 @@ def write_rows(
     stored, under the same name and schema, writes nothing and returns the current record.
     *pipeline_id* is the pipeline writing the rows, None for a table template's ingest
     (`require_writer`).
+
+    *on_write_planned* is called when the write will store something, with its new file written
+    and before a record names it: with the first days of the periods whose values it adds, revises
+    or removes (none for a table without a period column), or None when no value changes (only a
+    later `computed_at`, or a new name), and the file. `period_ranges` turns the days into an
+    update event's ranges; a record naming the file (`versions.needed_keys`) shows it committed.
     """
     stamp = _utc(written_at or datetime.now(UTC), "written_at")
 
@@ -166,8 +173,12 @@ def write_rows(
         # The same rows under a new name or schema description: the record still names what computed them.
         kept = existing.provenance if existing else None
         provenance = kept if same_rows else (provenance or kept)
+        # Compared only for a caller that asked: it reads the whole table twice over.
+        changed = _changed_periods(stored, merged, declared, period_type) if on_write_planned else None
         written = _write_file(_dataset_root(dataset_id), merged, stamp)
         try:
+            if on_write_planned is not None:
+                on_write_planned(changed, written)
             unit_column = declared.represented_by("unit")
             units = table.column(unit_column).drop_null().unique().to_pylist() if unit_column else []
             record = ArtifactRecord(
@@ -592,6 +603,49 @@ def _merged(
             rows[key] = {**current, COMPUTED_AT: row[COMPUTED_AT]}
     table = pa.Table.from_pylist(list(rows.values()), schema=declared.arrow).sort_by(_order(declared))
     return table.replace_schema_metadata(_metadata(declared, period_type))
+
+
+def period_ranges(starts: Iterable[date], period_type: str | None) -> list[tuple[str, str]]:
+    """The periods starting on *starts* as ranges of labels: each run of consecutive periods as one, first and last.
+
+    An update event's ``changes`` (docs/workflow_automation.md). Built from the periods' first days,
+    so every period type a table can have, quarters and dekads included, is stepped the same way.
+    """
+    ranges: list[tuple[date, date]] = []
+    for start in sorted(set(starts)):
+        last = end_of_period(ranges[-1][1], period_type) if ranges else None
+        if last is not None and last + timedelta(days=1) == start:
+            ranges[-1] = (ranges[-1][0], start)
+        else:
+            ranges.append((start, start))
+    return [(period_label(first, period_type), period_label(final, period_type)) for first, final in ranges]
+
+
+def _changed_periods(
+    before: pa.Table | None, after: pa.Table, declared: TableSchema, period_type: str | None
+) -> list[date] | None:
+    """The first days of the periods whose values differ between *before* and *after*, by key; None when none do.
+
+    Only the values count: a row that took a later `computed_at` or kept its `written_at` is unchanged.
+    """
+    compared = [name for name in declared.names if name not in (WRITTEN_AT, COMPUTED_AT)]
+
+    def by_key(table: pa.Table | None) -> dict[tuple[Any, ...], dict[str, Any]]:
+        rows = table.to_pylist() if table is not None else []
+        return {tuple(row[name] for name in declared.key): row for row in rows}
+
+    old, new = by_key(before), by_key(after)
+    differing = [
+        old.get(key) or new[key]
+        for key in old.keys() | new.keys()
+        if key not in old or key not in new or any(old[key][name] != new[key][name] for name in compared)
+    ]
+    if not differing:
+        return None
+    period_column = declared.represented_by("period_start")
+    if period_column is None:
+        return []
+    return sorted({row[period_column] for row in differing})
 
 
 def _computed_later(stored: Mapping[str, Any], written: Mapping[str, Any]) -> bool:

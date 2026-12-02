@@ -3586,6 +3586,18 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
         rows = client.get("/tables/rain_districts/rows").json()["items"]
         return [(row["feature_id"], row["period"], row["value"]) for row in rows]
 
+    from open_geo_service.jobs.events import read_event_log
+
+    earlier = {event.event_id for event in read_event_log().events}
+
+    def table_updates() -> list[tuple[str, list[dict[str, str]]]]:
+        """The updates this test's deliveries recorded for the table: the job store outlives a test."""
+        return [
+            (event.data["action"], event.data["changes"])
+            for event in read_event_log().events
+            if event.event_id not in earlier and event.data.get("dataset_id") == "rain_districts"
+        ]
+
     try:
         assert client.post("/pipelines", json=_TABLE_SPEC).status_code == 201
         dry = client.post("/pipelines/rain-to-table/dry-run", json={"start": "2025-01-01", "end": "2025-02-28"}).json()
@@ -3612,6 +3624,8 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
             time.sleep(0.05)
             polled = client.get(run.headers["Location"]).json()
         assert polled["status"] == "succeeded" and polled["delivery_result"] == "delivered", polled
+        # The delivery announces the periods it wrote, so what follows the table can run.
+        assert table_updates() == [("merge", [{"start": "2025-01", "end": "2025-02"}])]
 
         first = current()
         assert [(feature, period) for feature, period, _ in first] == [
@@ -3670,6 +3684,8 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
             delivery = native.get_job_or_404(late.json()["delivery_job_id"])
         assert delivery.status == JobStatus.SUCCESSFUL, delivery.error
         assert current() == revised
+        # The revision announced its periods; the late delivery changed nothing and announced nothing.
+        assert table_updates() == [("merge", [{"start": "2025-01", "end": "2025-02"}])] * 2
         assert {row["computed_at"] for row in client.get("/tables/rain_districts/rows").json()["items"]} == computed
         assert len(computed) == 1 and None not in computed
         # And the record still names the revision's run, which computed the values it holds.

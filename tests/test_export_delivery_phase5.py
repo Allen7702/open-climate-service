@@ -71,6 +71,9 @@ class FakeContext:
     def load_checkpoint(self: Any, key: str) -> dict[str, Any] | None:
         return self.checkpoints.get(key)
 
+    def record_event(self: Any, event: Any) -> None:
+        raise AssertionError("a delivery to DHIS2 changes no data of this instance")
+
 
 def _values(count: int) -> list[dict[str, Any]]:
     return [
@@ -676,6 +679,6 @@ def test_installed_plugin_can_deliver_through_framework(monkeypatch: pytest.Monk
     )
     with lease_export_input("chunky", "source") as verified:
         digest = json_digest(verified.manifest.model_dump(mode="json"))
-    report = deliver_named_export("chunky", "source", expected_manifest_sha256=digest)
+    report = deliver_named_export("chunky", "source", expected_manifest_sha256=digest).result
     assert report["outcome"] == "success"
     assert report["imported"] == 5
