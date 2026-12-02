@@ -156,7 +156,9 @@ def table_columns(path: Path | str, *, geometry_column: str | None = None) -> li
 
     Types are reported as Arrow spells them (`string`, `int64`, `double`, `binary`). The table
     extension leaves `type` free-form, and the file's own vocabulary is the one a caller reading
-    that file will meet.
+    that file will meet. Arrow's 64-bit offset variants (`large_string`, `large_binary`, which
+    pandas 3 writes for text) are reported as `string` and `binary`: the offset width is a
+    storage detail, and the column holds the same values.
     """
     import pyarrow.parquet as pq
 
@@ -166,7 +168,12 @@ def table_columns(path: Path | str, *, geometry_column: str | None = None) -> li
         logger.warning("Could not read the parquet schema of '%s': %s", path, exc)
         return []
     excluded = {name for name in (covering_bbox_column(path, column=geometry_column),) if name}
-    return [{"name": field.name, "type": str(field.type)} for field in schema if field.name not in excluded]
+    return [{"name": field.name, "type": _column_type(field.type)} for field in schema if field.name not in excluded]
+
+
+def _column_type(arrow_type: Any) -> str:
+    name = str(arrow_type)
+    return {"large_string": "string", "large_binary": "binary"}.get(name, name)
 
 
 def stored_geometry_types(path: Path | str, *, column: str | None = None) -> list[str]:

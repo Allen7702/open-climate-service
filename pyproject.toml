@@ -96,9 +96,8 @@ server = [
     # tile and drops `block_reduce`'s `skipna`. `mode` is still ours (topozarr#26).
     "topozarr>=0.4.0,<0.5",
     "rioxarray>=0.17",
-    # Directly imported (shared/time.py, streaming, openeo). Capped to 2.x; pandas
-    # 3.0 is a breaking major and not yet validated against this stack.
-    "pandas>=2.3,<3",
+    # Directly imported (shared/time.py, streaming, openeo).
+    "pandas>=3",
     # Exclusive locks only: on Windows a shared lock needs the `win32` extra (pywin32).
     "portalocker>=4",
     "openeo-pg-parser-networkx>=2026.3.3",
@@ -259,7 +258,7 @@ reportMissingModuleSource = false
 dev = [
     "httpx>=0.28.0",
     "mypy>=1.19.1",
-    "pandas-stubs>=2.3,<3",
+    "pandas-stubs>=3",
     "pyright>=1.1.411",
     "pytest>=9.1.1",
     "rashid==0.5.0",

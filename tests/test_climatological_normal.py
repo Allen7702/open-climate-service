@@ -14,7 +14,7 @@ from open_geo_service.shared.time import stamp_cadence
 def _daily_cube() -> xr.DataArray:
     """Two years of daily data where each step equals its day-of-year."""
     times = pd.date_range("1991-01-01", "1992-12-31", freq="D")
-    doy = times.dayofyear.to_numpy().astype("float32")
+    doy = times.day_of_year.to_numpy().astype("float32")
     data = np.broadcast_to(doy[:, None, None], (len(times), 2, 2)).copy()
     return xr.DataArray(data, dims=("t", "y", "x"), coords={"t": times, "y": [1.0, 2.0], "x": [1.0, 2.0]})
 

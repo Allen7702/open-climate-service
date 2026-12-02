@@ -17,7 +17,7 @@ def _synthetic_region(*, var: str = "t2m", time_dim: str = "valid_time", years: 
     """Daily data where each step's value equals its day-of-year, so the day-of-year
     climatology is exactly the day-of-year (handy for assertions)."""
     times = pd.date_range(f"{years[0]}-01-01", f"{years[1]}-12-31", freq="D")
-    doy = times.dayofyear.to_numpy().astype("float32")
+    doy = times.day_of_year.to_numpy().astype("float32")
     data = np.broadcast_to(doy[:, None, None], (len(times), 2, 2)).copy()
     return xr.Dataset(
         {var: ((time_dim, "y", "x"), data)},

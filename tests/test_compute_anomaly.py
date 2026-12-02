@@ -13,7 +13,7 @@ from open_geo_service.plugins.processes.compute_anomaly import compute_anomaly
 def _observed_doy(scale: float = 1.0, offset: float = 0.0) -> xr.DataArray:
     """Daily 2024 cube where each day's value is ``scale*dayofyear + offset``."""
     times = pd.date_range("2024-01-01", "2024-12-31", freq="D")  # leap year → 366 days
-    doy = times.dayofyear.to_numpy().astype("float32")
+    doy = times.day_of_year.to_numpy().astype("float32")
     data = np.broadcast_to((scale * doy + offset)[:, None, None], (len(times), 2, 2)).copy()
     return xr.DataArray(data, dims=("t", "y", "x"), coords={"t": times, "y": [1.0, 2.0], "x": [1.0, 2.0]})
 
