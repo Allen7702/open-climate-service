@@ -1544,6 +1544,37 @@ def test_page_creates_validates_and_shows_a_pipeline(client: TestClient, monkeyp
     assert listed["items"][0]["validation"]["valid"] is True
 
 
+def test_a_dataset_parameter_offers_and_accepts_only_datasets_of_its_kind(client: TestClient) -> None:
+    """A `collection-id` parameter takes a raster unless it declares `itemType` (CLIM-1558)."""
+    import re
+
+    from open_geo_service.ingestions import services as ingestion_services
+
+    table = _dataset(dataset_id="rain_districts")
+    table.item_type = "table"
+    ingestion_services.list_datasets().items.append(table)
+
+    def offered(workflow: str) -> list[str]:
+        page = client.get(f"/pipelines/new?workflow={workflow}", headers={"Accept": "text/html"}).text
+        select = re.search(r'name="arg\.dataset_id".*?</select>', page, re.S)
+        assert select is not None, workflow
+        return re.findall(r'<option value="([^"]+)"', select.group(0))
+
+    assert offered("aggregate_by_features") == ["rain_monthly"]
+    assert offered("values_from_table") == ["rain_districts"]
+
+    for workflow, dataset_id, message in (
+        ("aggregate_by_features", "rain_districts", "is a table dataset; the workflow takes a coverage dataset"),
+        ("values_from_table", "rain_monthly", "is a coverage dataset; the workflow takes a table dataset"),
+    ):
+        arguments = {"dataset_id": dataset_id, "geometries": {"from_features": "districts"}}
+        if workflow == "aggregate_by_features":
+            arguments["method"] = "mean"
+        spec = {**_SPEC, "id": f"wrong-{workflow}", "workflow": {"id": workflow, "arguments": arguments}}
+        refused = client.post("/pipelines", json=spec)
+        assert refused.status_code == 422 and message in refused.text, refused.text
+
+
 def test_a_second_plugin_renders_its_own_pipeline_settings(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     plugin = _DropPlugin()
     monkeypatch.setattr(service, "destination_plugins", lambda: {plugin.id: plugin})
