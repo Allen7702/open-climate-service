@@ -56,18 +56,24 @@ def stores(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, storage_backend: str
     artifacts_dir = tmp_path / "artifacts"
     monkeypatch.setattr(ingestion_services, "ARTIFACTS_DIR", artifacts_dir)
     monkeypatch.setattr(ingestion_services, "ARTIFACTS_INDEX_PATH", artifacts_dir / "records.json")
-    collection = {"type": "FeatureCollection", "features": [_box("D1", 30, -2), _box("D2", 31, -1)]}
+    _register_districts(_box("D1", 30, -2), _box("D2", 31, -1))
+    return layout.kind_root(layout.Kind.TABLE)
+
+
+def _register_districts(*features: dict[str, Any]) -> str:
+    """Register a version of the 'districts' collection, and return the version."""
+    collection = {"type": "FeatureCollection", "features": list(features)}
     path, _count, geometry = feature_store.write_feature_collection(
         dataset_id="districts", features=collection, id_property="orgUnitCode"
     )
-    ingestion_services.create_feature_artifact(
+    record = ingestion_services.create_feature_artifact(
         template={"id": "districts", "name": "Districts", "id_property": "orgUnitCode"},
         features=collection,
         store_path=path,
         crs=feature_store.WGS84,
         primary_geometry=geometry,
     )
-    return layout.kind_root(layout.Kind.TABLE)
+    return record.created_at.isoformat()
 
 
 def _row(feature_id: str, value: float | None, **extra: Any) -> dict[str, Any]:
@@ -155,13 +161,29 @@ def test_the_same_value_written_again_keeps_its_row_and_written_at() -> None:
     assert rows["D2"]["value"] == 21.0 and rows["D2"]["written_at"] == LATER
 
 
-def test_a_new_collection_version_replaces_the_collections_rows_of_other_versions() -> None:
+def test_a_new_collection_version_replaces_the_collections_rows_and_refuses_rows_for_the_old_one() -> None:
     """Values for two boundary versions never mix: a feature the new version dropped goes too."""
-    _write([_row("D1", 1.0, collection_version="v1"), _row("D2", 2.0, collection_version="v1")])
-    record = _write([_row("D1", 1.5, collection_version="v2")], written_at=LATER)
+    from open_geo_service.exports.delivery import JobDeliveryContext
+    from open_geo_service.exports.table import plugin
 
+    first = store.read_rows(_write([_row("D1", 1.0), _row("D2", 2.0)])).to_pylist()
+    old = plugin.render(_cube([3.0, 4.0]), plugin.validate_mapping(dict(_MAPPING)))
+    read_old = JobDeliveryContext(
+        source_job_id="job-1",
+        source_provenance={"sources": [{"collection_id": "districts", "created_at": first[0]["collection_version"]}]},
+    )
+    new_version = _register_districts(_box("D1", 30, -2.5))
+
+    # Computed against the earlier version: refused, by the job's evidence or the payload alone.
+    for context in (read_old, None):
+        report = plugin.send(old.content, "tables", context=context)
+        assert report.outcome == "rejected" and "run the workflow again" in str(report.message)
+    record = ingestion_services.published_table_artifacts_by_dataset()["precip_districts"]
+    assert store.read_rows(record).to_pylist() == first
+
+    record = _write([_row("D1", 1.5)], written_at=LATER)
     rows = store.read_rows(record).to_pylist()
-    assert [(row["feature_id"], row["value"], row["collection_version"]) for row in rows] == [("D1", 1.5, "v2")]
+    assert [(row["feature_id"], row["value"], row["collection_version"]) for row in rows] == [("D1", 1.5, new_version)]
 
 
 def test_null_key_columns_still_identify_one_value() -> None:
@@ -334,6 +356,8 @@ def test_a_refused_row_writes_nothing(row: dict[str, Any], message: str, stores:
 
 
 def test_checking_rows_returns_the_table_a_write_would_append_and_writes_nothing(stores: Path) -> None:
+    from open_geo_service.features.services import registered_collections
+
     table = store.check_rows(
         dataset_id="precip_districts",
         collection_id="districts",
@@ -344,6 +368,7 @@ def test_checking_rows_returns_the_table_a_write_would_append_and_writes_nothing
     assert table.to_pylist()[0] | {"written_at": None} == {
         **dict.fromkeys(store.schema_of(None).names),
         "collection_id": "districts",
+        "collection_version": registered_collections()["districts"].created_at.isoformat(),
         "dataset_id": "precip_districts",
         "feature_id": "D1",
         "period_start": date(2026, 1, 1),

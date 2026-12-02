@@ -273,10 +273,14 @@ class TableExportPlugin(BaseExportPlugin):
 
         created_at = datetime.now(UTC).isoformat()
         table, name, period_type = _read_payload(payload)
-        rows = table.drop_columns(["written_at"]).to_pylist()
+        collection_id = table.column("collection_id")[0].as_py()
+        # The store fills in the current version, refusing rows computed for another: the one the
+        # job read, else the one current when the payload was rendered.
+        rendered_for = table.column("collection_version")[0].as_py()
+        rows = table.drop_columns(["written_at", "collection_version"]).to_pylist()
         arguments: dict[str, Any] = {
             "dataset_id": table.column("dataset_id")[0].as_py(),
-            "collection_id": table.column("collection_id")[0].as_py(),
+            "collection_id": collection_id,
             "rows": rows,
             "schema": SCHEMA,
             "written_at": table.column("written_at")[0].as_py(),
@@ -284,6 +288,7 @@ class TableExportPlugin(BaseExportPlugin):
         outcome = ExportOutcome.DRY_RUN if dry_run else ExportOutcome.SUCCESS
         message: str | None = None
         try:
+            arguments["collection_version"] = _version_read(context, collection_id) or rendered_for
             if dry_run:
                 store.check_rows(**arguments, period_type=period_type, provenance=_provenance(context))
             else:
@@ -316,6 +321,20 @@ def _provenance(context: DeliveryContext | None) -> ArtifactProvenance | None:
     return ArtifactProvenance(
         producer_job_id=context.source_job_id, execution=context.source_provenance, ogs_version=__version__
     )
+
+
+def _version_read(context: DeliveryContext | None, collection_id: str) -> str | None:
+    """The version of *collection_id* the delivered job read, from its execution evidence; None when unknown."""
+    sources = (context.source_provenance or {}).get("sources", []) if context is not None else []
+    read = {
+        source.get("created_at")
+        for source in sources
+        if isinstance(source, dict) and source.get("collection_id") == collection_id
+    }
+    read.discard(None)
+    if len(read) > 1:
+        raise ValueError(f"the job read {len(read)} versions of feature collection '{collection_id}'")
+    return next(iter(read), None)
 
 
 def _parse_settings(settings: dict[str, Any]) -> TableDestinationSettings:

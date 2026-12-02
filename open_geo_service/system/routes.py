@@ -249,7 +249,8 @@ async def manage_feature_refresh(request: Request) -> Response:
     """Fetch a feature collection from its template page's form, streaming progress via SSE."""
     from fastapi import HTTPException
 
-    from open_geo_service.features.services import execute_feature_refresh, refreshable_feature_template_or_error
+    from open_geo_service.features.refresh_jobs import refresh_inline
+    from open_geo_service.features.services import refreshable_feature_template_or_error
 
     try:
         form = await request.form()
@@ -264,9 +265,7 @@ async def manage_feature_refresh(request: Request) -> Response:
         return _refusal(400, str(exc))
 
     return _job_stream(
-        lambda on_progress: execute_feature_refresh(
-            collection_id=collection_id, publish=publish, on_progress=on_progress
-        ),
+        lambda on_progress: refresh_inline(collection_id=collection_id, publish=publish, on_progress=on_progress),
         f"Fetched {template.get('name', collection_id)}",
     )
 

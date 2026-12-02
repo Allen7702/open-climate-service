@@ -83,13 +83,17 @@ def test_a_declared_but_never_ingested_template_is_refused() -> None:
         load_features("districts")
 
 
-def test_a_matching_version_pins_the_registered_collection() -> None:
+def test_a_matching_version_pins_the_registered_collection_and_the_evidence_names_it() -> None:
+    from open_geo_service.shared.provenance import capture_execution
+
     _register()
     record = feature_services.registered_collections()["districts"]
 
-    result = load_features("districts", version=record.created_at.isoformat())
+    with capture_execution({}) as evidence:
+        result = load_features("districts", version=record.created_at.isoformat())
 
     assert result["features"][0]["id"] == "SL-01"
+    assert evidence.sources[0]["created_at"] == record.created_at.isoformat()
 
 
 def test_a_naive_version_from_executor_normalization_matches_the_utc_record() -> None:

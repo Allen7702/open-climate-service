@@ -724,7 +724,7 @@ holds something else under one of those names. At most one column represents eac
 | `value` | number | A measured value: its unit in STAC; the first is shown on the page |
 | `unit` | string | One unit per dataset, given to the value columns in STAC |
 | `coverage` | double | From 0 to 1; a value with coverage 0 is refused |
-| `collection_version` | string | A write for one version replaces the collection's rows of other versions |
+| `collection_version` | string | Filled with the collection's current version; a write removes the collection's rows of other versions, and rows computed for an earlier version are refused |
 
 A table without one of these skips what it adds: without a `feature_id` column, no collection is
 checked and the README has no join example; without a `period_start` column, there is no temporal

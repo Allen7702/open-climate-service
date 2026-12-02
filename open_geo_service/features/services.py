@@ -7,6 +7,8 @@ builders below them are how it is read back.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -82,8 +84,14 @@ def _refresh_feature_collection_locked(
     provider: str | None = None,
     version: ArtifactVersion | None = None,
     publish: bool = True,
+    on_new_version: Callable[[Path], None] | None = None,
 ) -> ArtifactRecord:
     """The write-then-register body of a refresh. Callable only with `dataset_id`'s lock held.
+
+    With *on_new_version*, a refresh whose content digest matches the current record's returns
+    that record and writes nothing, so the collection's version changes only with its content;
+    otherwise *on_new_version* is called, under the lock, with the new version's file once it is
+    written and before a record names it.
 
     Split out of `refresh_feature_collection` so `refresh_feature_collection_from_provider` can
     run its ownership check and this refresh under one lock acquisition (CLIM-926): writing and
@@ -129,12 +137,34 @@ def _refresh_feature_collection_locked(
     replaced = [Path(str(latest.path))] if latest else store.collection_files(dataset_id)
     # Refuse before writing anything, so a doomed refresh leaves no file to clean up.
     store.validate_features_for_write(dataset_id=dataset_id, features=features, id_property=id_property)
+    digest = _content_digest(
+        template=template,
+        features=features,
+        store_crs=store_crs,
+        bbox=bbox,
+        provider=provider,
+        version=version,
+        publish=publish,
+    )
+    if (
+        on_new_version is not None
+        and latest is not None
+        and latest.features is not None
+        and latest.features.content_sha256 == digest
+    ):
+        return latest
     written, _count, geometry = store.write_feature_collection(
         dataset_id=dataset_id,
         features=features,
         id_property=id_property,
         store_crs=store_crs,
     )
+    if on_new_version is not None:
+        try:
+            on_new_version(written)
+        except BaseException:
+            storage.remove(written)  # no record names it yet
+            raise
     try:
         record = ingestion_services.create_feature_artifact(
             template=template,
@@ -147,6 +177,7 @@ def _refresh_feature_collection_locked(
             version=version,
             publish=publish,
             replaced_files=versions.replaced_files(latest, replaced),
+            content_sha256=digest,
         )
     except BaseException:
         # Records first, then the file. `create_feature_artifact` stores the record before it
@@ -174,6 +205,31 @@ def _refresh_feature_collection_locked(
     # The catalog was rewritten with the record, before the tiles and thumbnail it describes.
     ingestion_services.rewrite_catalog()
     return record
+
+
+def _content_digest(
+    *,
+    template: Mapping[str, Any],
+    features: Mapping[str, Any],
+    store_crs: str,
+    bbox: Sequence[float] | None,
+    provider: str | None,
+    version: ArtifactVersion | None,
+    publish: bool,
+) -> str:
+    """Digest of everything a refresh writes into the file and the record."""
+    content = {
+        "template": template,
+        "features": features,
+        "store_crs": store_crs,
+        "bbox": list(bbox) if bbox is not None else None,
+        "provider": provider,
+        "version": version.model_dump(mode="json") if version is not None else None,
+        "publish": publish,
+    }
+    # `default=str` for a template value YAML parsed into something JSON has no type for, such as a date.
+    encoded = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def _first_validation_message(exc: ValidationError) -> str:
@@ -297,35 +353,21 @@ def refreshable_feature_template_or_error(collection_id: str) -> dict[str, Any]:
     return template
 
 
-def execute_feature_refresh(
-    *,
-    collection_id: str,
-    publish: bool = True,
-    on_progress: Callable[[int | None, int | None, str | None], None] | None = None,
-) -> FeatureCollectionRecord:
-    """Fetch one collection from its provider: the body of a refresh job and of the page's fetch.
-
-    A module-level function, so a background job can store its path and re-import it.
-    """
-    template = refreshable_feature_template_or_error(collection_id)
-    if on_progress is not None:
-        on_progress(None, None, f"Fetching {template.get('name') or collection_id}")
-    refresh_feature_collection_from_provider(collection_id, publish=publish)
-    return get_feature_collection_or_404(collection_id)
-
-
 def refresh_feature_collection_from_provider(
     collection_id: str,
     *,
     store_crs: str = store.WGS84,
     bbox: Sequence[float] | None = None,
     publish: bool = True,
+    on_new_version: Callable[[Path], None] | None = None,
 ) -> ArtifactRecord:
     """Resolve a collection's declared provider and materialize it.
 
     The template and callable are resolved together from their registries so callers cannot
     associate an arbitrary callable with a trusted provider name. Ownership is still checked
-    under the collection lock by the lower-level refresh operation.
+    under the collection lock by the lower-level refresh operation. The same boundaries again
+    keep the current version; *on_new_version* is called, under the lock, with a new version's
+    file before a record names it, so of two overlapping refreshes only the one that wrote it is told.
     """
     template = feature_templates.get_feature_template(collection_id)
     if template is None:
@@ -343,6 +385,7 @@ def refresh_feature_collection_from_provider(
         store_crs=store_crs,
         bbox=bbox,
         publish=publish,
+        on_new_version=on_new_version,
     )
 
 
@@ -354,6 +397,7 @@ def _refresh_feature_collection_from_provider(
     store_crs: str = store.WGS84,
     bbox: Sequence[float] | None = None,
     publish: bool = True,
+    on_new_version: Callable[[Path], None] | None = None,
 ) -> ArtifactRecord:
     """Materialize a collection by calling its provider, refusing to overwrite what it doesn't own.
 
@@ -409,6 +453,8 @@ def _refresh_feature_collection_from_provider(
             provider=provider_name,
             version=version,
             publish=publish,
+            # The same boundaries again are the same version: a new one would rerun pipelines for nothing.
+            on_new_version=on_new_version or (lambda _written: None),
         )
 
 

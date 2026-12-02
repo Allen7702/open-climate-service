@@ -38,8 +38,8 @@ fetching anything. If Open Geo Service stops after the data is committed but bef
 the recovered job finds the data current and still emits the event it owed, exactly once.
 
 The event says what changed: `dataset_id`, `artifact_id`, `action` (`ingest`, the sync
-planner's `append` or `rematerialize`, or `full_rewrite` for a dataset an openEO job
-published), `changes` (the ranges of periods the update wrote, each `{"start", "end"}` with
+planner's `append` or `rematerialize`, `full_rewrite` for a dataset an openEO job
+published, or `refresh` for a feature collection's [new boundaries](#new-boundaries)), `changes` (the ranges of periods the update wrote, each `{"start", "end"}` with
 both ends inclusive), and `coverage_start` and `coverage_end` (the coverage after it). An append
 lists the periods it added; a sync that also replaced preliminary periods with final values
 lists those as a range of their own, so the periods between are not included; a new or
@@ -128,6 +128,21 @@ Open Geo Service resolves the current feature record and stores only the collect
 and a `load_features` call. The timestamp pins execution to that record: if the collection is
 refreshed while the job is queued, the job refuses the stale binding instead of silently running
 against different geometry.
+
+### New boundaries
+
+That timestamp, the record's `created_at`, is the collection's version. A refresh that fetched
+different boundaries registers a new version and records a `dataset.updated` event for the
+collection, with `action` `refresh` and no `changes`. Every value computed for the old boundaries
+is then out of date, so each automated pipeline whose workflow reads the collection runs once
+over its source dataset's whole coverage. A pipeline with more than one source dataset is not
+run; its update is listed as skipped, to run by hand. A refresh that fetched the same boundaries,
+under the same template, keeps the current version and announces nothing.
+
+A table dataset keeps values for the current version only (see
+[Table schemas](managed_data_api_guide.md#table-schemas)): the first write for a new version
+removes the collection's rows of earlier versions, and a delivery computed for an earlier version
+is refused.
 
 ## Jobs, retries and restarts
 

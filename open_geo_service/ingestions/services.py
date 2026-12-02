@@ -654,6 +654,7 @@ def create_feature_artifact(
     version: ArtifactVersion | None = None,
     publish: bool = True,
     replaced_files: Sequence[ReplacedFile] = (),
+    content_sha256: str | None = None,
 ) -> ArtifactRecord:
     """Register one already-written feature collection as a managed dataset.
 
@@ -693,7 +694,8 @@ def create_feature_artifact(
     own selected registry name, never read from the payload: a provider does not get to declare
     its own identity, or one could claim ownership of a collection another provider wrote.
 
-    `replaced_files` are the files the new record lists as replaced (`shared.versions`).
+    `replaced_files` are the files the new record lists as replaced (`shared.versions`), and
+    `content_sha256` is the refresh's digest of what it wrote (`FeatureDetail.content_sha256`).
     """
     dataset_id = _require_template_str(template, "id")
     dataset_name = _require_template_str(template, "name")
@@ -736,6 +738,7 @@ def create_feature_artifact(
             primary_geometry=primary_geometry,
             crs=stored_crs,
             provider=provider,
+            content_sha256=content_sha256,
         ),
         replaced_files=list(replaced_files),
     )

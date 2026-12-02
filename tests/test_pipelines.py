@@ -2860,6 +2860,21 @@ def test_an_update_runs_each_range_it_changed_once(
         ("evt-old", "the update lists no changed periods")
     ]
 
+    # New boundaries put every stored value out of date: one run over the source's whole coverage.
+    from open_geo_service.ingestions import services as ingestion_services
+
+    source = SimpleNamespace(coverage=SimpleNamespace(temporal=SimpleNamespace(start="2024-01-01", end="2025-02-28")))
+    monkeypatch.setattr(ingestion_services, "openeo_collection_artifacts_by_dataset", lambda: {"rain_monthly": source})
+    boundaries = _update_event("evt-boundaries", dataset_id="districts")
+    boundaries.data.update({"action": "refresh", "changes": [], "coverage_start": None, "coverage_end": None})
+    runner.consume([boundaries])
+    record = store.get_record("rain-to-dhis2")
+    assert record is not None and (record.runs[0].event_id, record.runs[0].start, record.runs[0].end) == (
+        "evt-boundaries",
+        "2024-01-01",
+        "2025-02-28",
+    )
+
 
 def test_out_of_order_and_delayed_updates_are_each_run_once(
     instance: None, openeo: _FakeOpenEO, monkeypatch: pytest.MonkeyPatch

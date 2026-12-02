@@ -788,10 +788,10 @@ def update_intervals(data: dict[str, Any]) -> list[tuple[str, str]]:
     return intervals
 
 
-def _event_context(event: Any) -> RunContext:
+def _event_context(event: Any, intervals: list[tuple[str, str]]) -> RunContext:
     data = event.data
     return RunContext(
-        intervals=update_intervals(data),
+        intervals=intervals,
         trigger="dataset_update",
         started_by=PIPELINE_RUNNER,
         event_id=event.event_id,
@@ -865,12 +865,36 @@ def _defer(pipeline_id: str, event: Any, exc: BaseException) -> bool:
 
 
 def _source_of(record: PipelineRecord, event: Any) -> bool:
-    """Whether the update is for a dataset the pipeline's workflow reads."""
+    """Whether the update is for a dataset or feature collection the pipeline's workflow reads."""
     try:
         bound = workflow_binding.bind(record.spec.workflow)
     except ValueError:
         return False
-    return event.data.get("dataset_id") in bound.dataset_ids
+    return _reads(bound, event)
+
+
+def _reads(bound: workflow_binding.BoundWorkflow, event: Any) -> bool:
+    return event.data.get("dataset_id") in (*bound.dataset_ids, *bound.feature_collections)
+
+
+def _intervals(bound: workflow_binding.BoundWorkflow, event: Any) -> tuple[list[tuple[str, str]], str]:
+    """The intervals an update runs the pipeline over, or none and the reason.
+
+    A dataset's update runs the ranges it changed. A feature collection's update is a new
+    version of its boundaries, so every stored value is out of date: it runs the source
+    dataset's whole coverage.
+    """
+    if event.data.get("dataset_id") in bound.dataset_ids:
+        return update_intervals(event.data), "the update lists no changed periods"
+    from open_geo_service.ingestions.services import openeo_collection_artifacts_by_dataset
+
+    if len(bound.dataset_ids) != 1:
+        return [], f"new boundaries rerun a pipeline with one source dataset; this one has {len(bound.dataset_ids)}"
+    record = openeo_collection_artifacts_by_dataset().get(bound.dataset_ids[0])
+    temporal = record.coverage.temporal if record is not None else None
+    if temporal is None or temporal.start is None or temporal.end is None:
+        return [], f"source dataset '{bound.dataset_ids[0]}' has no periods to run again"
+    return [(temporal.start, temporal.end)], ""
 
 
 def _dispatch(record: PipelineRecord, event: Any, *, live: bool = False) -> datetime | None:
@@ -915,13 +939,14 @@ def _dispatch(record: PipelineRecord, event: Any, *, live: bool = False) -> date
     except ValueError as exc:
         _skip(spec.id, event, f"the workflow binding is invalid: {exc}")
         return None
-    if event.data.get("dataset_id") not in bound.dataset_ids:
+    if not _reads(bound, event):
         return None  # not this pipeline's source: decided the same way every time
-    context = _event_context(event)
-    if not context.intervals:
-        logger.warning("Pipeline '%s' skips update %s: it lists no changed periods", spec.id, event.event_id)
-        _skip(spec.id, event, "the update lists no changed periods")
+    intervals, reason = _intervals(bound, event)
+    if not intervals:
+        logger.warning("Pipeline '%s' skips update %s: %s", spec.id, event.event_id, reason)
+        _skip(spec.id, event, reason)
         return None
+    context = _event_context(event, intervals)
     try:
         run_pipeline(spec.id, context)
     except RunRefused as exc:

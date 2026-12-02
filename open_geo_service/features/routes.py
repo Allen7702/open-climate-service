@@ -4,7 +4,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from open_geo_service import storage
-from open_geo_service.features import services
+from open_geo_service.features import refresh_jobs, services
 from open_geo_service.features.schemas import FeatureCollectionListResponse, FeatureCollectionRecord
 from open_geo_service.features.tiles import PMTILES_MEDIA_TYPE, STYLE_MEDIA_TYPE
 from open_geo_service.ingestions.job_submission import INGESTION_JOB_HREF_BASE
@@ -62,7 +62,7 @@ def refresh_feature_collection(
         from open_geo_service.jobs.service import get_job_service
 
         job = get_job_service().submit_callable_job(
-            func=services.execute_feature_refresh,
+            func=refresh_jobs.execute_feature_refresh,
             label="feature refresh",
             request={"collection_id": collection_id, "publish": publish},
             job_href_base=INGESTION_JOB_HREF_BASE,
@@ -73,7 +73,7 @@ def refresh_feature_collection(
             headers={"Location": location},
             content={"job_id": job.job_id, "status": str(getattr(job.status, "value", job.status)), "href": location},
         )
-    return services.execute_feature_refresh(collection_id=collection_id, publish=publish)
+    return refresh_jobs.refresh_inline(collection_id=collection_id, publish=publish)
 
 
 @router.get("/{collection_id}/data.parquet", response_class=FileResponse)

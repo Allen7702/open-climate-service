@@ -467,7 +467,11 @@ def test_stac_serves_the_folder_as_a_static_host_would(
     table_store.write_rows(
         dataset_id="rain_districts",
         collection_id="districts",
-        rows=[{"feature_id": "D2", "period_start": "2026-01-01", "value": 2.0, "reducer": "mean"}],
+        # For the refreshed boundaries, which replace the rows of the earlier ones.
+        rows=[
+            {"feature_id": feature_id, "period_start": "2026-01-01", "value": 2.0, "reducer": "mean"}
+            for feature_id in ("D1", "D2")
+        ],
     )
     assert client.get("/features/districts/data.parquet").status_code == 200
     assert len(client.get("/tables/rain_districts/rows").json()["items"]) == 2

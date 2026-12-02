@@ -8,6 +8,7 @@ has replaced it.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 FROM_FEATURES = "from_features"
@@ -92,3 +93,22 @@ def feature_versions(arguments: Any) -> dict[str, str]:
             )
         versions[feature_id] = record.created_at.isoformat()
     return versions
+
+
+def version_instant(value: str | datetime) -> datetime:
+    """A feature collection version, its record's `created_at`, as a UTC instant.
+
+    Accepts the naive ISO form the openEO executor turns a timestamp argument into (AGENTS.md,
+    Known pitfalls), so two versions are compared as instants, never as strings.
+    """
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        candidate = f"{value[:-1]}+00:00" if value.endswith("Z") else value
+        try:
+            parsed = datetime.fromisoformat(candidate)
+        except ValueError as exc:
+            raise ValueError(f"invalid feature collection version {value!r}") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)

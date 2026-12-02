@@ -104,6 +104,7 @@ def write_rows(
     provenance: ArtifactProvenance | None = None,
     publish: bool = True,
     complete_periods: Collection[str] = (),
+    collection_version: str | None = None,
 ) -> ArtifactRecord:
     """Check *rows* with `check_rows`, merge them into the dataset's file and register the dataset.
 
@@ -127,6 +128,7 @@ def write_rows(
             period_type=period_type,
             written_at=stamp,
             provenance=provenance,
+            collection_version=collection_version,
         )
         existing = latest_record(dataset_id)
         declared = declared_schema(json.loads(table.schema.metadata[SCHEMA_KEY]))
@@ -207,6 +209,7 @@ def check_rows(
     period_type: str | None = None,
     written_at: datetime | None = None,
     provenance: ArtifactProvenance | None = None,
+    collection_version: str | None = None,
 ) -> pa.Table:
     """Return *rows* as the table `write_rows` would merge in, or raise ValueError; nothing is written.
 
@@ -220,6 +223,9 @@ def check_rows(
     What the schema's columns represent adds rules (docs/managed_data_api_guide.md, Table schemas):
 
     - `dataset` and `collection` are filled from *dataset_id* and *collection_id*; a row naming others is refused.
+    - `collection_version` is filled with the collection's current version, its record's
+      `created_at`. *collection_version* is the version the rows were computed for, when known;
+      rows for an earlier one are refused, since writing them would drop the current version's rows.
     - `feature` must be a feature of the registered *collection_id*, which a schema with a feature column requires.
     - `period` is stored as the first day of the period that contains it (`start_of_period`). A
       dataset has one period type, the first written; a *period_type* that differs is refused,
@@ -245,7 +251,10 @@ def check_rows(
             raise ValueError(f"table schema '{declared.id}' reports on features; name their feature collection")
         require_segment_safe_id(collection_id, "feature collection id")
         fixed[collection_column] = collection_id
-        feature_ids = _collection_feature_ids(collection_id)
+        collection = _collection(collection_id)
+        feature_ids = _collection_feature_ids(collection)
+        if version_column := declared.represented_by("collection_version"):
+            fixed[version_column] = _current_version(collection_id, collection, collection_version)
     elif collection_id is not None:
         raise ValueError(f"table schema '{declared.id}' has no feature column, so rows report on no collection")
     period_column = declared.represented_by("period_start")
@@ -590,14 +599,34 @@ def _coverage(table: pa.Table, declared: TableSchema, period_type: str | None) -
     return ArtifactCoverage(spatial=spatial, temporal=temporal)
 
 
-def _collection_feature_ids(collection_id: str) -> set[str]:
-    """The feature ids of a registered collection, its `id_property` values."""
-    from open_geo_service.features import store as feature_store
+def _collection(collection_id: str) -> ArtifactRecord:
+    """The registered record of a feature collection, or raise ValueError."""
     from open_geo_service.features.services import registered_collections
 
     record = registered_collections().get(collection_id)
     if record is None or record.features is None:
         raise ValueError(f"feature collection '{collection_id}' is not registered")
+    return record
+
+
+def _current_version(collection_id: str, record: ArtifactRecord, computed_for: str | None) -> str:
+    """The collection's current version, refusing rows computed for another (docs/managed_data_api_guide.md)."""
+    from open_geo_service.features.bindings import version_instant
+
+    current = record.created_at.isoformat()
+    if computed_for is not None and version_instant(computed_for) != version_instant(record.created_at):
+        raise ValueError(
+            f"the rows were computed for version {computed_for} of feature collection '{collection_id}', "
+            f"which is now at version {current}; run the workflow again"
+        )
+    return current
+
+
+def _collection_feature_ids(record: ArtifactRecord) -> set[str]:
+    """The feature ids of a registered collection, its `id_property` values."""
+    from open_geo_service.features import store as feature_store
+
+    assert record.features is not None  # checked by `_collection`
     id_property = record.features.id_property
     return {
         str(row[id_property])

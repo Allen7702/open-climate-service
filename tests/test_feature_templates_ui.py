@@ -134,12 +134,74 @@ def test_a_read_only_instance_shows_the_page_without_the_form_and_refuses_fetchi
 # --- fetching ------------------------------------------------------------------------------
 
 
-def test_refresh_fetches_the_collection_synchronously(client: TestClient) -> None:
+def test_refresh_fetches_the_collection_synchronously_and_announces_only_a_new_version(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from open_geo_service.features.services import registered_collections
+    from open_geo_service.jobs.events import read_event_log
+
+    earlier = {event.event_id for event in read_event_log().events}
+
+    def updates() -> list[tuple[str, str]]:
+        """This test's updates: the job store outlives a test."""
+        events = [event for event in read_event_log().events if event.event_id not in earlier]
+        return [(event.data["dataset_id"], event.data["action"]) for event in events]
+
     response = client.post("/features/demo_regions/refresh")
 
     assert response.status_code == 200
     assert response.json()["id"] == "demo_regions"
     assert "demo_regions" in _collection_ids(client)
+    assert updates() == [("demo_regions", "refresh")]
+    version = registered_collections()["demo_regions"].created_at
+
+    # The same boundaries again: the same version, and nothing for pipelines to rerun.
+    assert client.post("/features/demo_regions/refresh").status_code == 200
+    assert registered_collections()["demo_regions"].created_at == version
+    assert updates() == [("demo_regions", "refresh")]
+    # Unless an earlier attempt of the same job committed the version and died before its event
+    # was kept: a record names the file it wrote, so the event is owed, without asking the
+    # provider again (here it is down). A file no record names was never committed: the job
+    # refreshes as any other, and the same boundaries announce nothing.
+    from open_geo_service.features.refresh_jobs import execute_feature_refresh
+
+    def down(**_: Any) -> dict[str, Any]:
+        raise ConnectionError("provider down")
+
+    committed = {"feature_version_planned": {"file": str(registered_collections()["demo_regions"].path)}}
+    with monkeypatch.context() as patched:
+        patched.setattr(feature_providers, "load_feature_providers", lambda: {"fake": down})
+        recovered = execute_feature_refresh(collection_id="demo_regions", load_cursor=lambda: committed)
+    assert [event.data["action"] for event in recovered.events] == ["refresh"]
+    unregistered = Path(str(registered_collections()["demo_regions"].path)).with_name("never-registered.parquet")
+    uncommitted = {"feature_version_planned": {"file": str(unregistered)}}
+    assert execute_feature_refresh(collection_id="demo_regions", load_cursor=lambda: uncommitted).events == []
+    assert registered_collections()["demo_regions"].created_at == version
+
+    def moved(**_: Any) -> dict[str, Any]:
+        collection = _fake_provider()
+        collection["features"][0]["geometry"]["coordinates"][0][2] = [1.0, 2.0]
+        return collection
+
+    # An attempt whose registration failed: the earlier record is restored, listing the attempt's
+    # file as replaced for readers that resolved it. That is no commit, so nothing is owed.
+    def refused(**_: Any) -> Any:
+        raise RuntimeError("registration failed")
+
+    saved: list[dict[str, Any]] = []
+    with monkeypatch.context() as patched:
+        patched.setattr(feature_providers, "load_feature_providers", lambda: {"fake": moved})
+        patched.setattr(ingestion_services, "create_feature_artifact", refused)
+        with pytest.raises(RuntimeError):
+            execute_feature_refresh(collection_id="demo_regions", save_cursor=saved.append)
+    rolled_back = saved[-1]
+    assert registered_collections()["demo_regions"].created_at == version
+    assert execute_feature_refresh(collection_id="demo_regions", load_cursor=lambda: rolled_back).events == []
+
+    monkeypatch.setattr(feature_providers, "load_feature_providers", lambda: {"fake": moved})
+    assert client.post("/manage/features/refresh", data={"collection_id": "demo_regions"}).status_code == 200
+    assert registered_collections()["demo_regions"].created_at > version
+    assert updates() == [("demo_regions", "refresh")] * 2
 
 
 def test_refresh_can_run_as_a_background_job(client: TestClient) -> None:

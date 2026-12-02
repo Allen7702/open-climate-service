@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from open_geo_service.features import services as feature_services
 from open_geo_service.features import store
+from open_geo_service.features.bindings import version_instant
 from open_geo_service.features.templates import get_feature_template
 from open_geo_service.ingestions import access
 from open_geo_service.process import process
@@ -64,7 +64,7 @@ def load_features(id: str, spatial_extent: Any = None, version: str | None = Non
             "refresh it before loading it"
         )
     actual_version = record.created_at
-    if version is not None and _version_instant(version) != _version_instant(actual_version):
+    if version is not None and version_instant(version) != version_instant(actual_version):
         raise ValueError(
             f"load_features: feature collection {id!r} changed after this job was submitted "
             f"(expected {version}, current {actual_version.isoformat()})"
@@ -100,21 +100,6 @@ def load_feature_record(
         frame = frame.to_crs(store.WGS84)
 
     return _to_labeled_geojson(frame, id_property=detail.id_property)
-
-
-def _version_instant(value: str | datetime) -> datetime:
-    """Parse a feature version as a UTC instant, accepting the executor's naive ISO form."""
-    if isinstance(value, datetime):
-        parsed = value
-    else:
-        candidate = f"{value[:-1]}+00:00" if value.endswith("Z") else value
-        try:
-            parsed = datetime.fromisoformat(candidate)
-        except ValueError as exc:
-            raise ValueError(f"load_features: invalid feature collection version {value!r}") from exc
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def _parse_spatial_extent(
