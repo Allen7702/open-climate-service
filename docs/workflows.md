@@ -72,6 +72,20 @@ Open Geo Service ships with ready-to-use workflows for aggregating **any publish
 | `aggregate_to_dhis2_json` | DHIS2 `dataValueSet` JSON through a pipeline's [named export](export_plugins.md), with a delivery manifest |
 | `aggregate_to_chap_csv` | CHAP wide CSV (`time_period`, `location`, one column per variable) |
 | `aggregate_by_features` | The aggregated vector cube itself, saved by the caller; the workflow [pipelines](web_interface.md#the-pipeline-pages-pipelines) use |
+| `values_from_table` | A table dataset's stored values per feature and period, as the same vector cube, computed once already |
+
+`values_from_table` sends values a pipeline with the `table` destination stored, to DHIS2 for
+example, without aggregating again. It calls `load_table`, which reads a published table dataset
+over a range of periods and returns the vector cube an aggregation returns, over the feature
+collection the table reports on; a table with more than one value per feature and period (per
+class, say) is refused. `load_features` names the collection and version it read in the GeoJSON it
+returns (a `collection` member), so `load_table` refuses geometries from another registered
+collection than the one the table reports on, and reads only the values for the version read.
+Inline GeoJSON is matched by feature id, against the collection's current version.
+A table restricted to named readers is read only by them, and a result made from it is held to
+its policy, as for `load_collection`. A pipeline on the table runs after each delivery that changed its rows,
+over the periods that changed ([Dataset-update automation](workflow_automation.md)). A value that
+leaves the table is not deleted in DHIS2.
 
 The first two run `load_collection → aggregate_spatial_weighted → save_result`, and `aggregate_by_features` stops before `save_result`, so a pipeline or a process graph decides the format: they load the dataset over a time range, compute a spatial statistic of the variable within each feature, with each cell weighted by the share of it the feature covers, and emit one value per feature per time step. Each feature's GeoJSON `id` becomes the DHIS2 `orgUnit` (CHAP `location`), and each time step becomes the DHIS2 `period` (CHAP `time_period`).
 

@@ -164,7 +164,7 @@
                   {% elif f.kind == 'dataset' %}
                   <select id="arg-{{ f.name }}" name="arg.{{ f.name }}" {% if f.required %}required{% endif %}>
                     {% if not f.required %}<option value="">(not bound)</option>{% endif %}
-                    {% for d in datasets %}<option value="{{ d.id }}" {% if f.value == d.id %}selected{% endif %}>{{ d.name }} ({{ d.cadence }}, {{ d.coverage.start }} to {{ d.coverage.end }})</option>{% endfor %}
+                    {% for d in datasets if d.item_type == f.item_type %}<option value="{{ d.id }}" {% if f.value == d.id %}selected{% endif %}>{{ d.name }} ({{ d.cadence }}, {{ d.coverage.start }} to {{ d.coverage.end }})</option>{% endfor %}
                   </select>
                   {% elif f.kind == 'features' %}
                   <select id="arg-{{ f.name }}" name="arg.{{ f.name }}" {% if f.required %}required{% endif %}>

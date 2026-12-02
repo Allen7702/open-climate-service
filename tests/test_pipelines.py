@@ -3205,7 +3205,7 @@ def test_only_workflows_that_meet_the_contract_are_offered() -> None:
     ready = {
         record.id for record in workflow_store.list_workflows().processes if workflow_binding.pipeline_ready(record)
     }
-    assert ready == {"aggregate_by_features"}
+    assert ready == {"aggregate_by_features", "values_from_table"}
 
 
 def test_an_update_driven_pipeline_must_bind_a_source_dataset(instance: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3506,6 +3506,8 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
     """
     from openeo_pg_parser_networkx.process_registry import Process
 
+    from open_geo_service.exports.dhis2_renderer import Dhis2ExportPlugin
+    from open_geo_service.exports.report import ExportOutcome, ExportReport
     from open_geo_service.features import services as feature_services
     from open_geo_service.features import store as feature_store
     from open_geo_service.ingestions import services as ingestion_services
@@ -3515,7 +3517,7 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
     from open_geo_service.openeo import execution
     from open_geo_service.openeo import jobs as openeo_jobs
     from open_geo_service.shared.provenance import record_source
-    from open_geo_service.shared.time import stamp_cadence
+    from open_geo_service.shared.time import stamp_cadence, utc_now
     from open_geo_service.tables import store as table_store
 
     # A real registered collection and record index, so the rows are checked against its ids.
@@ -3647,6 +3649,42 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
         again = client.post("/pipelines/rain-to-table/dry-run", json={"start": "2025-01-01", "end": "2025-02-28"})
         assert again.json()["error"] is None and again.json()["report"]["outcome"] == "dry_run", again.json()
 
+        # A DHIS2 pipeline on the table sends its stored values, after each delivery that changed them.
+        sent: list[dict[str, Any]] = []
+
+        def send(
+            self: Dhis2ExportPlugin, payload: bytes, target: Any, *, dry_run: bool = False, context: Any = None
+        ) -> ExportReport:
+            sent.append(json.loads(payload))
+            now = utc_now().isoformat()
+            outcome = ExportOutcome.DRY_RUN if dry_run else ExportOutcome.SUCCESS
+            digest = hashlib.sha256(payload).hexdigest()
+            return ExportReport(
+                plugin_id=self.id, outcome=outcome, payload_sha256=digest, created_at=now, finished_at=now
+            )
+
+        monkeypatch.setattr(Dhis2ExportPlugin, "send", send)
+        _dhis2(monkeypatch)
+        # The instance's listing is stubbed to the source raster; the table joins it, as a table.
+        table_entry = _dataset(dataset_id="rain_districts")
+        table_entry.item_type = "table"
+        listing = ingestion_services.list_datasets().items
+        monkeypatch.setattr(ingestion_services, "list_datasets", lambda: SimpleNamespace(items=[*listing, table_entry]))
+        table_arguments = {"dataset_id": "rain_districts", "geometries": {"from_features": "districts"}}
+        to_dhis2 = {
+            **_SPEC,
+            "id": "table-to-dhis2",
+            "workflow": {"id": "values_from_table", "arguments": table_arguments},
+        }
+        created = client.post("/pipelines", json=to_dhis2)
+        assert created.status_code == 201, created.text
+        # New boundaries do not run it: its values for them come with the table's own update.
+        boundaries = _update_event("evt-boundaries", dataset_id="districts")
+        boundaries.data.update({"action": "refresh", "changes": [], "coverage_start": None, "coverage_end": None})
+        runner.consume([boundaries])
+        following = store.get_record("table-to-dhis2")
+        assert following is not None and not following.runs and not following.events.skipped
+
         # The source is revised: the update runs the pipeline again, and the revised values are current.
         scale[0] = 10.0
         runner.consume([_update_event("evt-revised")])
@@ -3669,6 +3707,16 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
         assert [value for _, _, value in revised] == [value * 10 for _, _, value in first]
         # The revised values replace the first ones: still one row per feature and period.
         assert len(revised) == 4
+
+        # The revision's update runs the DHIS2 pipeline over the periods it changed, with the stored values.
+        runner.consume([event for event in read_event_log().events if event.data.get("dataset_id") == "rain_districts"])
+        while not sent:
+            assert time.monotonic() < deadline, store.get_record("table-to-dhis2")
+            time.sleep(0.05)
+        [payload] = sent
+        assert sorted((item["orgUnit"], item["period"], float(item["value"])) for item in payload["dataValues"]) == [
+            (feature, period.replace("-", ""), value) for feature, period, value in revised
+        ]
 
         # The first run's result delivered again, after the revised one: the revised values stay,
         # because a later computation wrote them.

@@ -26,6 +26,9 @@ from open_geo_service.shared.provenance import json_digest
 TEMPORAL_INTERVAL = "temporal-interval"
 COLLECTION_ID = "collection-id"
 GEOJSON = "geojson"
+ITEM_TYPE = "itemType"
+"""Schema key of a ``collection-id`` parameter naming the kind of dataset it takes, as `/datasets` says
+`itemType`: `coverage` (a raster, the default) or `table`."""
 
 WORKFLOW_NODE = "workflow"
 SAVE_NODE = "save"
@@ -48,12 +51,19 @@ class BoundWorkflow:
     dataset_ids: tuple[str, ...]
     feature_collections: tuple[str, ...]
     definition_digest: str
+    dataset_item_types: tuple[str, ...] = ()
+    """The kind of dataset each of ``dataset_ids`` must be (`dataset_item_type`), in the same order."""
 
 
 def parameter_schema(parameter: dict[str, Any]) -> dict[str, Any]:
     """The parameter's JSON Schema, empty when it declares none."""
     schema = parameter.get("schema")
     return schema if isinstance(schema, dict) else {}
+
+
+def dataset_item_type(parameter: dict[str, Any]) -> str:
+    """The kind of dataset a ``collection-id`` parameter takes: its schema's `itemType`, a raster by default."""
+    return str(parameter_schema(parameter).get(ITEM_TYPE, "coverage"))
 
 
 def is_required(parameter: dict[str, Any]) -> bool:
@@ -188,6 +198,7 @@ def bind(reference: WorkflowReference) -> BoundWorkflow:
     if missing:
         problems.append(f"missing required argument(s) {', '.join(missing)}")
     datasets: list[str] = []
+    item_types: list[str] = []
     for name, value in reference.arguments.items():
         parameter = declared.get(name)
         if parameter is None:
@@ -197,6 +208,7 @@ def bind(reference: WorkflowReference) -> BoundWorkflow:
             problems.append(problem)
         elif parameter_schema(parameter).get("subtype") == COLLECTION_ID:
             datasets.append(str(value))
+            item_types.append(dataset_item_type(parameter))
     if problems:
         raise WorkflowBindingError("; ".join(problems))
     try:
@@ -212,6 +224,7 @@ def bind(reference: WorkflowReference) -> BoundWorkflow:
         record=record,
         interval_parameter=interval,
         dataset_ids=tuple(datasets),
+        dataset_item_types=tuple(item_types),
         feature_collections=tuple(sorted(set(iter_feature_references(reference.arguments)))),
         definition_digest=definition_digest(record),
     )

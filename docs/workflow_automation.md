@@ -145,7 +145,9 @@ different boundaries registers a new version and records a `dataset.updated` eve
 collection, with `action` `refresh` and no `changes`. Every value computed for the old boundaries
 is then out of date, so each automated pipeline whose workflow reads the collection runs once
 over its source dataset's whole coverage. A pipeline with more than one source dataset is not
-run; its update is listed as skipped, to run by hand. A refresh that fetched the same boundaries,
+run; its update is listed as skipped, to run by hand. A pipeline whose source is a table dataset
+does not follow the collection at all: it runs on the table's own update, once the table's
+pipeline has written values for the new boundaries. A refresh that fetched the same boundaries,
 under the same template, keeps the current version and announces nothing.
 
 A table dataset keeps values for the current version only (see

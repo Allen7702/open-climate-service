@@ -22,6 +22,9 @@ if TYPE_CHECKING:
 
 _BBOX_KEYS = ("west", "south", "east", "north")
 
+SOURCE_MEMBER = "collection"
+"""Member of the FeatureCollection a read returns naming its collection id and version."""
+
 
 @process(
     summary="Load a registered feature collection",
@@ -99,7 +102,11 @@ def load_feature_record(
     if canonical_crs_code(detail.crs) != store.WGS84:
         frame = frame.to_crs(store.WGS84)
 
-    return _to_labeled_geojson(frame, id_property=detail.id_property)
+    collection = _to_labeled_geojson(frame, id_property=detail.id_property)
+    # Which collection, and which version, the features are: a GeoJSON foreign member, so a process
+    # handed them (`load_table`) can tell them from another collection's with the same ids.
+    collection[SOURCE_MEMBER] = {"id": id, "version": record.created_at.isoformat()}
+    return collection
 
 
 def _parse_spatial_extent(

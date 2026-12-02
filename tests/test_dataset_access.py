@@ -237,6 +237,41 @@ def test_a_result_is_held_to_its_inputs_current_policies(rain: ArtifactRecord, c
     assert "restricted datasets (rain)" in (service.get_job_or_404(job_id).error_message or "")
 
 
+def test_a_table_read_by_load_table_is_held_to_the_tables_policy(rain: ArtifactRecord, client: TestClient) -> None:
+    """`load_table` loads a table as `load_collection` loads a raster: refused, and noted as an input."""
+    from open_geo_service.tables import store as table_store
+
+    rows = [
+        {"feature_id": region, "period_start": "2025-01-01", "value": value, "reducer": "mean"}
+        for region, value in (("WEST", 1.0), ("EAST", 2.0))
+    ]
+    table_store.write_rows(dataset_id="rain_regions", collection_id="regions", rows=rows, period_type="monthly")
+    graph = {
+        "regions": {"process_id": "load_features", "arguments": {"id": "regions"}},
+        "values": {
+            "process_id": "load_table",
+            "arguments": {"id": "rain_regions", "geometries": {"from_node": "regions"}},
+        },
+        "save": {
+            "process_id": "save_result",
+            "arguments": {"data": {"from_node": "values"}, "format": "CSV"},
+            "result": True,
+        },
+    }
+
+    # Read while the table is public; held to its policy once it is restricted.
+    job_id = client.post("/jobs", json={"process": {"process_graph": graph}}, headers=ALICE).json()["id"]
+    assert _finished(client, job_id, ALICE) == "finished"
+    _restrict(client, "rain_regions", ["token:notebook"])
+    assert client.get(f"/jobs/{job_id}/results", headers=ALICE).status_code == 200
+    # Bob is no reader: his read is refused.
+    refused = client.post("/jobs", json={"process": {"process_graph": graph}}, headers=BOB).json()["id"]
+    assert _finished(client, refused, BOB) == "error"
+    assert "restricted to its readers" in (get_openeo_job_service().get_job_or_404(refused).error_message or "")
+    _restrict(client, "rain_regions", [])
+    assert client.get(f"/jobs/{job_id}/results", headers=ALICE).status_code == 403
+
+
 def test_a_restriction_needs_authentication(
     rain: ArtifactRecord, client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

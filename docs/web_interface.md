@@ -189,10 +189,12 @@ limit of what pipelines support today, not of workflows in general:
   through its destination;
 - a source dataset is a parameter declared with `subtype: collection-id`. It is checked to be
   published, and its updates start runs. A pipeline that runs on updates must bind one; a
-  dataset passed through a plain string parameter is not recognised as a source.
+  dataset passed through a plain string parameter is not recognised as a source. The parameter
+  takes a raster unless its schema says `itemType: table`; the form offers, and the check
+  accepts, only datasets of that kind.
 
-Of the built-in workflows only `aggregate_by_features` meets it: the `aggregate_to_*` workflows
-save their own result, and the climate normal, anomaly, change and dekad workflows write a
+Of the built-in workflows `aggregate_by_features` and `values_from_table` meet it: the
+`aggregate_to_*` workflows save their own result, and the climate normal, anomaly, change and dekad workflows write a
 managed dataset. The create form lists only the workflows that meet the contract.
 
 The destination's settings belong to the export plugin. The plugin validates them, compiles

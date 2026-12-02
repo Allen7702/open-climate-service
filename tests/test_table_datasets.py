@@ -553,6 +553,63 @@ def test_a_per_class_result_is_one_row_per_feature_period_and_class() -> None:
     assert shares[("D1", "0")] == pytest.approx(1.0) and shares[("D1", "1")] == pytest.approx(0.0)
     # A share is a fraction, not in the unit the mapping took from the source.
     assert {(row["reducer"], row["unit"]) for row in rows} == {("share", None)}
+    # Read back as a cube, a value per class does not fit one value per feature and period.
+    from open_geo_service.plugins.processes.load_table import load_table
+
+    with pytest.raises(ValueError, match=r"varies by \['class'"):
+        load_table("precip_districts", collection)
+
+
+def test_load_table_reads_the_current_values_as_a_cube() -> None:
+    """As a pipeline run calls it: the interval as the openEO parser passes it, or as periods."""
+    from types import SimpleNamespace
+
+    from open_geo_service.plugins.processes.load_table import load_table
+
+    _write([_row("D1", 1.0, unit="mm"), _row("D2", 2.0, unit="mm")])
+    collection = {
+        "type": "FeatureCollection",
+        "features": [{**_box(code, 30, -2), "id": code} for code in ("D1", "D2")],
+    }
+    cube = load_table("precip_districts", collection, SimpleNamespace(root=["2026-01-01", "2026-12-31"]))
+    assert cube.values.tolist() == [[1.0, 2.0]] and cube.attrs["units"] == "mm"
+    assert load_table("precip_districts", collection, ["2026-Q1", "2026-Q1"]).sizes["t"] == 1
+    # Two registered collections with the same feature ids, both read in one execution: the
+    # geometries handed to load_table must be the districts', whose shapes the values were computed
+    # for. The other collection's are refused though the districts were read too.
+    from open_geo_service.features.services import registered_collections
+    from open_geo_service.plugins.processes.load_features import load_feature_record
+    from open_geo_service.shared.provenance import capture_execution
+
+    path, _count, geometry = feature_store.write_feature_collection(
+        dataset_id="regions", features=collection, id_property="orgUnitCode"
+    )
+    ingestion_services.create_feature_artifact(
+        template={"id": "regions", "name": "Regions", "id_property": "orgUnitCode"},
+        features=collection,
+        store_path=path,
+        crs=feature_store.WGS84,
+        primary_geometry=geometry,
+    )
+    with capture_execution({}):
+        districts, regions = (
+            load_feature_record(key, registered_collections()[key]) for key in ("districts", "regions")
+        )
+        assert load_table("precip_districts", districts).sizes["t"] == 1
+        with pytest.raises(ValueError, match=r"reports on \['districts'\], but the geometries are from 'regions'"):
+            load_table("precip_districts", regions)
+
+    # New boundaries: the values for the earlier ones are out of date until the table is written again.
+    _register_districts(_box("D1", 30, -2.5), _box("D2", 31, -1))
+    assert load_table("precip_districts", collection).sizes["t"] == 0
+    assert (
+        load_table("precip_districts", load_feature_record("districts", registered_collections()["districts"])).sizes[
+            "t"
+        ]
+        == 0
+    )
+    # The earlier read's geometries are the boundaries the values were computed for.
+    assert load_table("precip_districts", districts).sizes["t"] == 1
 
 
 def test_destination_checks_name_a_held_dataset_id_and_a_missing_collection() -> None:
@@ -981,6 +1038,20 @@ def test_a_table_template_is_listed_ingested_synced_and_described_by_its_templat
     rendered = plugin.render(_cube([1.0, 2.0]), mapping)
     report = plugin.send(rendered.content, "tables", context=JobDeliveryContext(source_job_id="j", export_id="p"))
     assert report.outcome == "rejected" and "written by its data source" in str(report.message)
+    # Nor can a pipeline naming it be saved.
+    spec = {
+        "id": "rain-to-template",
+        "name": "Rain to a template's table",
+        "workflow": {
+            "id": "aggregate_by_features",
+            "arguments": {"dataset_id": "rain_monthly", "geometries": {"from_features": "districts"}, "method": "mean"},
+        },
+        "destination": {"plugin": "table", "settings": {"dataset_id": "district_rainfall"}},
+    }
+    refused = client.post("/pipelines", json=spec)
+    assert refused.status_code == 422, refused.text
+    (check,) = [item for item in refused.json()["detail"]["checks"]["checks"] if item["id"] == "table_dataset"]
+    assert check["status"] == "fail" and "written by its data source" in check["message"]
 
     assert client.post("/sync/district_rainfall", json={}).json()["status"] == "up_to_date"
     with (plugins_dir / "rainfall.csv").open("a", encoding="utf-8") as csv_file:

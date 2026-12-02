@@ -69,7 +69,8 @@ def destination_context(spec: PipelineSpec, bound: BoundWorkflow) -> Destination
         datasets.append(
             PipelineDataset(
                 id=dataset_id,
-                variable=getattr(dataset, "variable", None),
+                # A table has no variable; its name says what it holds.
+                variable=getattr(dataset, "variable", None) or getattr(dataset, "dataset_name", None),
                 cadence=getattr(dataset, "period_type", None),
                 units=getattr(dataset, "units", None),
             )
@@ -166,9 +167,10 @@ def choices() -> dict[str, Any]:
             "variable": item.variable,
             "cadence": item.period_type,
             "coverage": item.extent.temporal,
+            "item_type": item.item_type,
         }
         for item in list_datasets().items
-        if item.publication.status == "published" and item.item_type == "coverage"
+        if item.publication.status == "published" and item.item_type in ("coverage", "table")
     ]
     collections = [
         {
@@ -299,10 +301,14 @@ def _check_inputs(bound: BoundWorkflow, *, on_update: bool) -> Check:
             "collection-id parameter; choose manual runs, or a workflow that declares one"
         )
     found: list[str] = []
-    for dataset_id in bound.dataset_ids:
+    for dataset_id, item_type in zip(bound.dataset_ids, bound.dataset_item_types, strict=True):
         dataset = dataset_record(dataset_id)
         if dataset is None:
             problems.append(f"'{dataset_id}' is not a managed dataset")
+        elif dataset.item_type != item_type:
+            problems.append(
+                f"'{dataset_id}' is a {dataset.item_type} dataset; the workflow takes a {item_type} dataset"
+            )
         elif dataset.publication.status != "published":
             problems.append(f"'{dataset_id}' is not published")
         else:

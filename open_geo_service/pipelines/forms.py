@@ -14,7 +14,7 @@ from typing import Any
 
 from open_geo_service.exports.base import PipelineSettingsForm
 from open_geo_service.features.bindings import FROM_FEATURES
-from open_geo_service.pipelines.workflow import COLLECTION_ID, GEOJSON, TEMPORAL_INTERVAL
+from open_geo_service.pipelines.workflow import COLLECTION_ID, GEOJSON, TEMPORAL_INTERVAL, dataset_item_type
 
 _SCALARS = {"string", "integer", "number", "boolean"}
 EXTRA_ROWS = 1
@@ -47,6 +47,7 @@ def parameter_fields(parameters: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "description": parameter.get("description", ""),
                 "enum": schema.get("enum") or [],
                 "default": parameter.get("default"),
+                "item_type": dataset_item_type(parameter),
                 "required": "default" not in parameter and not parameter.get("optional", False),
             }
         )

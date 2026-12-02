@@ -874,7 +874,15 @@ def _source_of(record: PipelineRecord, event: Any) -> bool:
 
 
 def _reads(bound: workflow_binding.BoundWorkflow, event: Any) -> bool:
-    return event.data.get("dataset_id") in (*bound.dataset_ids, *bound.feature_collections)
+    """Whether the update starts the pipeline: one of its source datasets, or one of its collections.
+
+    A pipeline whose source is a table dataset does not follow its collection: its values for new
+    boundaries come from the table's own update, once the table's pipeline has written them.
+    """
+    dataset_id = event.data.get("dataset_id")
+    if dataset_id in bound.dataset_ids:
+        return True
+    return dataset_id in bound.feature_collections and "table" not in bound.dataset_item_types
 
 
 def _intervals(bound: workflow_binding.BoundWorkflow, event: Any) -> tuple[list[tuple[str, str]], str]:
