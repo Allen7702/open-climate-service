@@ -44,7 +44,11 @@ RENEW_SECONDS = 20.0
 STOP_SECONDS = 50.0
 """How long a holder that could not renew keeps writing; then another may have taken the lease."""
 DRAIN_SECONDS = 5.0
-"""How long a release waits for bucket writes in flight; within `docker stop`'s 10 s grace."""
+"""How long a release waits for bucket writes in flight.
+
+Short, as it comes after the stop has waited for open requests, and both must fit in the stop
+grace period (docs/instance_guide.md, "Time to stop").
+"""
 
 
 class LeaseRefusedError(RuntimeError):
