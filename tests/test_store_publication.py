@@ -595,6 +595,8 @@ def test_a_killed_overwrite_leaves_the_store_readable(
     finally:
         process.kill()
         process.wait()
+    # In a bucket, the killed writer's lease was never released: the next one takes it over when asked.
+    monkeypatch.setenv(writer_lease.TAKE_OVER_ENV, "1")
 
     assert _read(store["path"]) == (3, 1.0)
     assert any(branch.startswith("ogs-ingest-replacement-") for branch in _branches(store["path"]))

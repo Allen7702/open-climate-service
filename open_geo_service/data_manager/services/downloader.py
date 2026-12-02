@@ -14,7 +14,7 @@ from topozarr import CoarseningMethod
 from topozarr.coarsen import create_pyramid
 from xarray.backends.zarr import FillValueCoder
 
-from open_geo_service import storage
+from open_geo_service import storage, writer_lease
 from open_geo_service.shared import layout
 from open_geo_service.shared.branches import WRITE_BRANCH
 from open_geo_service.shared.crs import store_crs_attrs
@@ -942,4 +942,5 @@ def _commit(session: Any, message: str, *, amend: bool, metadata: dict[str, Any]
     A sync amends its normalization into the commit that wrote its periods, so every snapshot it
     leaves in the history is a complete version, which a rollback may publish.
     """
+    writer_lease.ensure_held()
     return str(session.amend(message, metadata=metadata) if amend else session.commit(message, metadata=metadata))

@@ -180,17 +180,23 @@ async def _measure_missing_statistics(stop: threading.Event) -> None:
 async def _lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     """Take the writer lease, or refuse every write if read-only, then run the services.
 
-    Taken first, so a refused second writer starts nothing, and kept until the process exits:
-    job workers are stopped without waiting and may still be writing after shutdown. A read-only
-    process may run beside the writer on the same data folder, and never becomes the writer.
+    Taken first, so a refused second writer starts nothing. A lease in a bucket is released once
+    the services have stopped; job workers are stopped without waiting, and one still running is
+    refused its next write. The lock in the data folder is kept until the process exits. A
+    read-only process may run beside the writer on the same data folder, and never becomes the writer.
     """
     storage.backend_settings()  # a malformed `storage` block stops startup, not the first request
     if api_config.is_read_only():
         writer_lease.refuse_writes()
     else:
         writer_lease.ensure_held("server")
-    async with _services():
-        yield
+    try:
+        async with _services():
+            yield
+    finally:
+        # Here, not only at exit: on SIGTERM uvicorn ends the process by raising the signal
+        # again after shutdown, so `atexit` never runs.
+        writer_lease.release_buckets()
 
 
 @asynccontextmanager

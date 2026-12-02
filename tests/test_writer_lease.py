@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Generator
 from pathlib import Path
 
+import obstore
 import pytest
 from fastapi.testclient import TestClient
 
 from open_geo_service import config as api_config
-from open_geo_service import writer_lease
+from open_geo_service import storage, writer_lease
 from open_geo_service.features.services import refresh_feature_collection
 from open_geo_service.ingestions import services as ingestion_services
 from open_geo_service.ingestions.processes import execute_ingestion
@@ -22,7 +26,10 @@ from open_geo_service.jobs.service import reset_job_service
 from open_geo_service.main import app
 from open_geo_service.openeo.jobs import reset_openeo_job_service
 from open_geo_service.pipelines.store import delete_record as delete_pipeline_record
+from open_geo_service.shared.persistence import index_lock
 from open_geo_service.shared.time import utc_now
+from open_geo_service.stac.catalog_files import write_catalog
+from open_geo_service.storage import s3_lease
 from open_geo_service.tables.store import write_rows
 from open_geo_service.writer_lease import WriterLeaseHeld
 
@@ -158,3 +165,179 @@ def test_opening_a_store_drops_only_the_concurrent_commits_warning(tmp_path: Pat
     assert "conditional PUT is enabled" in opened.stderr, "Icechunk's other warnings still show"
     assert "concurrent commits" not in opened.stderr
     assert "WARNING" not in opened.stderr, "importing GeoService leaves the root logger to the application"
+
+
+_FEATURE = {
+    "type": "Feature",
+    "id": "D1",
+    "properties": {"id": "D1", "name": "D1"},
+    "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]},
+}
+
+_WRITE_TO_THE_BUCKET = """
+import json, sys, time
+from pathlib import Path
+from open_geo_service import config, writer_lease
+from open_geo_service.storage import s3_lease
+
+from open_geo_service.ingestions import services
+
+config.get_data_root = lambda: Path(sys.argv[1])
+config.get_storage = lambda: json.loads(sys.argv[2])
+services.ARTIFACTS_INDEX_PATH = Path(sys.argv[1]) / "artifacts" / "records.json"
+for name, seconds in json.loads(sys.argv[3]).items():
+    setattr(s3_lease, name, seconds)
+started = time.monotonic()
+writer_lease.ensure_held("server")
+print(f"held after {time.monotonic() - started:.1f} s", flush=True)
+sys.stdin.read()
+"""
+
+_QUICK_LEASE = {"RENEW_SECONDS": 0.5, "STOP_SECONDS": 2.0}
+
+
+def test_one_writer_holds_a_bucket_across_machines(
+    s3_backend: dict[str, object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Writers with a data folder each, as on several machines, sharing one bucket: only the lease there decides."""
+    for name, seconds in _QUICK_LEASE.items():
+        monkeypatch.setattr(s3_lease, name, seconds)
+    here = tmp_path / "here"
+    monkeypatch.setattr(api_config, "get_data_root", lambda: here)
+    monkeypatch.setattr(ingestion_services, "ARTIFACTS_INDEX_PATH", here / "artifacts" / "records.json")
+    writer_lease.release_all()
+
+    def other_machine(**env: str) -> subprocess.Popen[str]:
+        """Another writer of the bucket, with an empty data folder, once it holds the lease."""
+        process = subprocess.Popen(
+            [sys.executable, "-c", _WRITE_TO_THE_BUCKET, str(tmp_path / "there"), json.dumps(s3_backend)]
+            + [json.dumps(_QUICK_LEASE)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**os.environ, **env},
+        )
+        assert process.stdout is not None
+        assert process.stdout.readline().startswith("held after ")
+        return process
+
+    # A server elsewhere, run as a deployment runs it, and stopped as `docker stop` stops it.
+    config = tmp_path / "there.yaml"
+    config.write_text(
+        json.dumps({"extent": {"bbox": [-13.5, 6.9, -10.1, 10.0]}, "data_dir": "there", "storage": s3_backend})
+    )
+    there = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "open_geo_service.main:app", "--port", "0"],
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "GEOSERVICE_CONFIG": str(config)},
+    )
+    try:
+        assert there.stderr is not None
+        while "Application startup complete" not in (line := there.stderr.readline()):
+            assert line, "the server stopped before it started"
+        with pytest.raises(WriterLeaseHeld, match=rf"server \(pid {there.pid} on .+\) holds the writer lease"):
+            writer_lease.ensure_held()
+    finally:
+        # SIGTERM: uvicorn shuts down, then raises the signal again, so the process ends with no
+        # `atexit`. Its lease is released with its records (none) when its services stop.
+        there.terminate()
+        there.wait()
+    # So the next writer with the same records takes it at once.
+    writer_lease.ensure_held()
+    refresh_feature_collection(
+        template={"id": "districts", "name": "Districts", "id_property": "id", "name_property": "name"},
+        features={"type": "FeatureCollection", "features": [_FEATURE]},
+    )
+    write_catalog()  # after every records write in a writer; turned off in the tests
+
+    # Writes in flight when the writer stops: a bucket write past its lease check, and a record
+    # write. A release that cannot wait for the bucket write leaves the lease unreleased; the one
+    # at exit releases it once both have landed, with the digest of the records as they are then.
+    records = ingestion_services.ARTIFACTS_INDEX_PATH
+    settings = storage.backend_settings()
+    assert settings is not None
+    inside, finish = threading.Event(), threading.Event()
+    put_inside, finish_put = threading.Event(), threading.Event()
+    put = obstore.put
+
+    def paused_put(store: object, key: str, *args: object, **kwargs: object) -> object:
+        if key.endswith("paused.json"):
+            put_inside.set()
+            finish_put.wait()
+        return put(store, key, *args, **kwargs)  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownVariableType]
+
+    def write_in_flight() -> None:
+        with index_lock(records):
+            inside.set()
+            finish.wait()
+            records.write_bytes(records.read_bytes() + b"\n")
+
+    def lease_left() -> dict[str, object]:
+        return json.loads(bytes(obstore.get(storage.s3.store(settings), s3_lease.KEY).bytes()))
+
+    monkeypatch.setattr(storage.s3.obstore, "put", paused_put)
+    writing = threading.Thread(target=write_in_flight)
+    putting = threading.Thread(target=storage.objects().put, args=("catalog/paused.json", b"{}"))
+    stopping = threading.Thread(target=writer_lease.release_buckets)
+    releasing = threading.Thread(target=writer_lease.release_buckets)
+    try:
+        writing.start()
+        putting.start()
+        inside.wait()
+        put_inside.wait()
+        with monkeypatch.context() as hurried:
+            hurried.setattr(s3_lease, "DRAIN_SECONDS", 0.2)
+            stopping.start()
+            stopping.join(timeout=5)  # one that went on to the digest would wait for the record write
+        assert not stopping.is_alive(), "the release did not wait for the bucket write"
+        assert lease_left()["released_records"] is None
+        finish_put.set()
+        putting.join()
+        releasing.start()  # as at exit
+    finally:
+        finish_put.set()  # never leave a write waiting, or the session cannot end
+        finish.set()
+        for thread in (putting, writing, stopping, releasing):
+            if thread.ident is not None:
+                thread.join()
+    assert storage.exists(here / "catalog" / "paused.json")
+    assert lease_left()["released_records"] == ingestion_services.records_digest()
+    with pytest.raises(WriterLeaseHeld, match="releasing the writer lease"), index_lock(records):
+        pass
+    writer_lease.release_all()
+
+    # A replacement with an empty data_dir is refused at startup, before it rewrites the catalog
+    # from no records and so removes the dataset from it; asking for a takeover changes nothing,
+    # as its records are known to differ.
+    empty = tmp_path / "empty"
+    monkeypatch.setattr(api_config, "get_data_root", lambda: empty)
+    monkeypatch.setattr(ingestion_services, "ARTIFACTS_INDEX_PATH", empty / "artifacts" / "records.json")
+    with pytest.raises(WriterLeaseHeld, match="records are not those"), TestClient(app):
+        pass
+    with monkeypatch.context() as asking:
+        asking.setenv(writer_lease.TAKE_OVER_ENV, "1")
+        with pytest.raises(WriterLeaseHeld, match="does not override"), TestClient(app):
+            pass
+    assert storage.exists(empty / "catalog" / "vectors" / "districts" / "collection.json")
+
+    # A lease never released, as after a crash, is taken over only when asked. The crashed
+    # writer started with the records the last one left, as a writer moved between machines does.
+    (tmp_path / "there" / "artifacts").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "there" / "artifacts" / "records.json").write_bytes(records.read_bytes())
+    there = other_machine()
+    there.kill()
+    there.wait()
+    with pytest.raises(WriterLeaseHeld, match="has not released it"):
+        writer_lease.ensure_held()
+    monkeypatch.setenv(writer_lease.TAKE_OVER_ENV, "1")
+    writer_lease.ensure_held()
+
+    # This writer sleeps, as a laptop does: no renewals, and a monotonic clock that stood still
+    # while the wall clock went on. Its next write is refused at once on waking.
+    writer_lease._held[empty].bucket._stop.set()  # pyright: ignore[reportOptionalMemberAccess, reportPrivateUsage]
+    woke = time.time() + 120
+    with monkeypatch.context() as asleep:
+        asleep.setattr(s3_lease.time, "time", lambda: woke)
+        with pytest.raises(WriterLeaseHeld, match="could not renew the writer lease"):
+            writer_lease.ensure_held()

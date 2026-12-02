@@ -52,6 +52,7 @@ from open_geo_service.main import app  # noqa: E402
 from open_geo_service.openeo import earthkit_processes, xclim_processes  # noqa: E402
 from open_geo_service.shared import compute, urls  # noqa: E402
 from open_geo_service.stac import catalog_files  # noqa: E402
+from open_geo_service.storage import s3_lease  # noqa: E402
 
 _connect = socket.socket.connect
 _connect_ex = socket.socket.connect_ex
@@ -210,6 +211,8 @@ def _catalog_caught_up() -> Generator[None]:
     catalog_files._behind.clear()
 
 
+LEASE_TIMINGS = {"RENEW_SECONDS": 1.0, "STOP_SECONDS": 6.0}
+
 RUSTFS_IMAGE = "rustfs/rustfs:1.0.7"
 """The S3-compatible server the S3 backend is tested against, chosen by its conditional writes (CLIM-1331)."""
 
@@ -278,6 +281,9 @@ def s3_backend(rustfs: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "retries": 1,
     }
     monkeypatch.setattr(api_config, "get_storage", lambda: block)
+    # The writer lease in the bucket, on a test's time scale: a lease left by a killed writer is taken over in seconds.
+    for name, seconds in LEASE_TIMINGS.items():
+        monkeypatch.setattr(s3_lease, name, seconds)
     return block
 
 

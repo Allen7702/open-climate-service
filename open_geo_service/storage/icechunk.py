@@ -44,6 +44,9 @@ def open_or_create_repository(store: str | Path) -> icechunk.Repository:
     """The Icechunk repository at *store*, created with its write branch when there is none yet."""
     if repository_exists(store):
         return open_repository(store)
+    from open_geo_service import writer_lease
+
+    writer_lease.ensure_held()
     repo = icechunk.Repository.create(icechunk_storage(store), _repository_config(store))
     repo.create_branch(WRITE_BRANCH, repo.lookup_branch(PUBLISHED_BRANCH))
     return repo

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -76,7 +77,7 @@ from open_geo_service.shared.branches import PUBLISHED_BRANCH, WRITE_BRANCH
 from open_geo_service.shared.compute import get_job_slots
 from open_geo_service.shared.crs import transform_bbox
 from open_geo_service.shared.licences import DatasetLicence, declared_providers
-from open_geo_service.shared.persistence import index_lock
+from open_geo_service.shared.persistence import exclusive_lock, index_lock
 from open_geo_service.shared.provisional import provisional_periods, refresh_after_from_template
 from open_geo_service.shared.raster_contract import TIME_ALIASES
 from open_geo_service.shared.statistics import measure_statistics
@@ -1588,6 +1589,7 @@ def _create_streaming_artifact(
             # The write branch moves from the old version to the complete new one in one step.
             # Nothing else moves it meanwhile: the writer lease keeps other processes out and the
             # store lock other ingests, which is also what lets a failure reset it below.
+            writer_lease.ensure_held()
             repo.reset_branch(WRITE_BRANCH, repo.lookup_branch(replacement_branch))
         if (
             storage.repository_exists(store_path)
@@ -1646,6 +1648,7 @@ def _create_streaming_artifact(
                 # Readers go back to the version the record still describes, also after a NO_OP
                 # that re-registered the store and so has no rollback of the write branch.
                 try:
+                    writer_lease.ensure_held()
                     storage.open_or_create_repository(store_path).reset_branch(PUBLISHED_BRANCH, published_before)
                 except Exception:
                     logger.error(
@@ -1658,6 +1661,7 @@ def _create_streaming_artifact(
                 rolled_back = not store_committed and ingest_completed
                 if rolled_back:
                     try:
+                        writer_lease.ensure_held()
                         repo.reset_branch(WRITE_BRANCH, rollback_snapshot)
                     except Exception as exc:
                         rollback_error = exc
@@ -1729,6 +1733,7 @@ def _keep_for_restore(repo: Any, branch: str | None, snapshot: str) -> str | Non
     """
     kept = f"{_RESTORE_BRANCH_PREFIX}{uuid4().hex}"
     try:
+        writer_lease.ensure_held()
         repo.create_branch(kept, snapshot)
     except Exception:
         logger.error("Could not keep snapshot '%s' on a branch of its own", snapshot, exc_info=True)
@@ -1745,6 +1750,7 @@ def _delete_branch(repo: Any, branch: str, store_path: Path | None = None) -> bo
     (:func:`clean_up_interrupted_ingest`), so one failure does not stop the cleanup around it.
     """
     try:
+        writer_lease.ensure_held()
         repo.delete_branch(branch)
     except Exception as exc:
         if "ref not found" not in str(exc).lower():
@@ -1850,6 +1856,7 @@ def collect_unreachable_objects(repo: Any, store_path: Path) -> bool:
     leaves the objects for a later collection and must not mask the ingest's own outcome.
     """
     try:
+        writer_lease.ensure_held()
         summary = repo.garbage_collect(datetime.now(UTC) - _GC_RETENTION)
     except Exception:
         logger.warning("Could not collect unreachable objects in '%s'", store_path, exc_info=True)
@@ -2882,6 +2889,18 @@ def _encode_records(records: list[ArtifactRecord]) -> str:
     """Serialize records for disk, with store paths in their data-root-relative form."""
     payload = [encode_record_paths(record.model_dump(mode="json")) for record in records]
     return f"{json.dumps(payload, indent=2)}\n"
+
+
+def records_digest() -> str:
+    """A digest of the stored records, handed to the next writer by the lease in a bucket (`storage.s3_lease`).
+
+    Under the records' lock, so a write in flight is in it or not at all.
+    """
+    with exclusive_lock(ARTIFACTS_INDEX_PATH):
+        try:
+            return hashlib.sha256(ARTIFACTS_INDEX_PATH.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            return "none"
 
 
 def _load_records() -> list[ArtifactRecord]:

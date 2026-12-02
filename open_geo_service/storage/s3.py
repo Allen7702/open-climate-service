@@ -109,7 +109,7 @@ class S3Objects:
     def __init__(self, root: Path, settings: S3Settings) -> None:
         self.root = root
         self.settings = settings
-        self._store = _s3_store(settings)
+        self.store = _s3_store(settings)
 
     def path(self, key: str) -> Path:
         """The path *key* is addressed by, as on the local disk; there is no local file behind it."""
@@ -117,9 +117,9 @@ class S3Objects:
 
     def put(self, key: str, data: bytes, *, create: bool = False) -> None:
         """Write *data* at *key*."""
-        writer_lease.ensure_held()
         try:
-            obstore.put(self._store, key, data, mode="create" if create else "overwrite")
+            with writer_lease.bucket_write():
+                obstore.put(self.store, key, data, mode="create" if create else "overwrite")
         except obstore.exceptions.AlreadyExistsError as exc:
             raise FileExistsError(key) from exc
 
@@ -129,46 +129,46 @@ class S3Objects:
         A large file goes up in parts, and the object appears only once the last part is in, so
         a reader never sees part of it.
         """
-        writer_lease.ensure_held()
-        obstore.put(self._store, key, source)
+        with writer_lease.bucket_write():
+            obstore.put(self.store, key, source)
         source.unlink(missing_ok=True)
 
     def stat(self, key: str) -> Listed | None:
         """The object at *key*, or None when there is none."""
         try:
-            meta = obstore.head(self._store, key)
+            meta = obstore.head(self.store, key)
         except FileNotFoundError:
             return None
         return Listed(key, int(meta["size"]), meta["last_modified"])
 
     def get(self, key: str) -> bytes:
         """The bytes at *key*; `FileNotFoundError` when there are none."""
-        return bytes(obstore.get(self._store, key).bytes())
+        return bytes(obstore.get(self.store, key).bytes())
 
     def delete(self, key: str) -> None:
         """Remove *key*; nothing happens when it is already gone. A failure is an `OSError`, as on a file."""
-        writer_lease.ensure_held()
         try:
-            obstore.delete(self._store, key)
+            with writer_lease.bucket_write():
+                obstore.delete(self.store, key)
         except obstore.exceptions.BaseError as exc:
             raise OSError(f"could not remove '{key}': {exc}") from exc
 
     def scan(self, prefix: str) -> Iterator[Listed]:
         """Every object under *prefix*, at any depth."""
-        for batch in obstore.list(self._store, prefix=prefix):
+        for batch in obstore.list(self.store, prefix=prefix):
             for meta in batch:
                 yield Listed(meta["path"], int(meta["size"]), meta["last_modified"])
 
     def level(self, prefix: str) -> tuple[list[str], list[str]]:
         """The keys directly under *prefix*, and the prefixes of its sub-folders, without going deeper."""
-        listed = obstore.list_with_delimiter(self._store, prefix=prefix)
+        listed = obstore.list_with_delimiter(self.store, prefix=prefix)
         return [meta["path"] for meta in listed["objects"]], list(listed["common_prefixes"])
 
     def response(
         self, key: str, *, media_type: str, filename: str | None = None, headers: dict[str, str] | None = None
     ) -> Response:
         """A response serving the object at *key*, answering a range request as a file response does."""
-        return _ObjectResponse(self._store, key, media_type=media_type, filename=filename, headers=headers)
+        return _ObjectResponse(self.store, key, media_type=media_type, filename=filename, headers=headers)
 
 
 def icechunk_storage(settings: S3Settings, key: str) -> icechunk.Storage:
@@ -241,9 +241,14 @@ def _client(settings: S3Settings) -> tuple[dict[str, Any], dict[str, Any], dict[
     return config, client_options, retry_config
 
 
+def store(settings: S3Settings) -> S3Store:
+    """The obstore client of the bucket prefix *settings* name."""
+    return _s3_store(settings)
+
+
 @functools.cache
 def _s3_store(settings: S3Settings) -> S3Store:
-    # One per bucket and prefix, so a read does not build the client again.
+    """The obstore client of the bucket prefix, one per settings, so a read does not build it again."""
     config, client_options, retry_config = _client(settings)
     return S3Store(
         settings.bucket,

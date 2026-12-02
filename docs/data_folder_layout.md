@@ -66,9 +66,9 @@ data/
 ## In an S3 bucket
 
 `catalog/` can be in an S3-compatible bucket instead of the data folder, set with a `storage`
-block in `geoservice.yaml`. Only `catalog/` moves: the records, job state, `tmp/`, the download
-cache and the writer lease stay in `data_dir` on the writer's disk, so `data_dir` is still
-required. Without the block, `catalog/` is in `data_dir` as above.
+block in `geoservice.yaml`. Only `catalog/` moves: the records, job state, `tmp/` and the
+download cache stay in `data_dir` on the writer's disk, so `data_dir` is still required.
+Without the block, `catalog/` is in `data_dir` as above.
 
 ```yaml
 storage:
@@ -92,9 +92,10 @@ write is decided by the bucket's conditional write, which the server has to supp
 which the tests run against, does. GeoService still serves `/stac`, `/zarr`, `/icechunk` and
 the file downloads from the bucket.
 
-Not yet on a bucket: one writer across machines, as the writer lease is a file lock on the
-writer's disk (CLIM-2062), and `migrate_layout`, which moves a local data folder only. The
-tests run against RustFS in Docker when Docker is running, and are skipped otherwise.
+One writer per bucket holds across machines: the writer also holds a lease object,
+`writer.json` beside `catalog/` under the prefix (see the instance guide, "One writer per
+instance"). `migrate_layout` moves a local data folder only. The tests run against RustFS in
+Docker when Docker is running, and are skipped otherwise.
 
 ## Records and the catalog
 

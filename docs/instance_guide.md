@@ -591,3 +591,36 @@ The lock is only seen by processes that share the data folder's filesystem:
   Docker Compose stops the old container before starting the new one. Versions before the
   writer lease do not take it, so when upgrading from one, stop the old server before starting
   the new one.
+
+With `catalog/` in an S3 bucket ([In an S3 bucket](data_folder_layout.md#in-an-s3-bucket)), the
+writer also holds a lease in the bucket, so writers on other machines with data folders of their
+own see it:
+
+- **The lease is `writer.json` under the bucket prefix**, beside `catalog/`. The writer renews it
+  every 20 s, each time with a write the bucket accepts only if the lease is still the one it
+  last wrote.
+- **A second writer stops at once** with an error naming the holder.
+- **The lease hands on the records.** The writer rewrites `catalog/` from the records in its own
+  `data_dir`, so a writer with an empty or older `data_dir` would remove published datasets from
+  the catalog. A writer that stops, as with `docker stop` or Ctrl-C, or a script that ends,
+  refuses further writes, waits for a record write in flight, and releases the lease with a
+  digest of its records. The next writer starts only with the same records, or on a prefix with
+  no catalog yet; the takeover setting below does not change that.
+- **A lease that was never released is taken over only when asked**, as after a crash or a
+  killed process. Once the old writer has stopped and its `data_dir` is in place, start the new
+  one once with `GEOSERVICE_TAKE_OVER_WRITER_LEASE=1`. The bucket cannot tell whether the old
+  writer has stopped, or whether a write it sent has landed, so nothing takes it over unattended.
+- **A writer that could not renew for 50 s stops writing**, as a laptop that slept or a frozen
+  process, since another may have taken the lease meanwhile. Every write checks first: a commit,
+  a branch move, a record and every file. A writer that stops waits up to 5 s for its file
+  writes in flight before it releases the lease, and leaves it unreleased if they have not
+  finished. A crash or a lost lease between the check and the write is not covered. A raster
+  commit is still refused there by Icechunk if the other writer moved the branch; a file write
+  is not.
+- **To roll the catalog back to an older `data_dir` on purpose**, stop the writer, delete
+  `writer.json` beside `catalog/` in the bucket, then start the writer with the older `data_dir`
+  and `GEOSERVICE_TAKE_OVER_WRITER_LEASE=1`.
+
+To move the writer to another machine, stop the old one, move its `data_dir`, then start the new one
+with it. Records, job state and schedules stay in
+`data_dir`; only the records are checked.

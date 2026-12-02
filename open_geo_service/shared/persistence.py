@@ -40,9 +40,19 @@ def index_lock(path: Path) -> Generator[None]:
     """Lock before opening the index; replacement must not replace the lock inode.
 
     For writes only. Raises `WriterLeaseHeld` before creating or waiting on the lock when this
-    process may not write to the instance (`writer_lease.py`).
+    process may not write to the instance (`writer_lease.py`), and again once it holds the lock:
+    a writer that stopped meanwhile has taken its records' digest under this lock, which a write
+    landing after it would make wrong.
     """
     writer_lease.ensure_held()
+    with exclusive_lock(path):
+        writer_lease.ensure_held()
+        yield
+
+
+@contextmanager
+def exclusive_lock(path: Path) -> Generator[None]:
+    """The lock of the index at *path*, with no writer lease check, as for reading it whole."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(path.suffix + ".lock"), "a", encoding="utf-8") as handle:
         lock_exclusive(handle)
