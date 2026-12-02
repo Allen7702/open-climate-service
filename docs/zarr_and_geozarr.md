@@ -93,7 +93,7 @@ Pyramid levels are computed as:
 levels = ceil(log2(max_dim / 512))   # clamped to [2, 8]
 ```
 
-Where 512 is the target tile size in pixels. Each level halves the resolution in both spatial dimensions. Level `0/` is always the full resolution. Levels are averaged by default. A dataset template can choose another method with `ingestion.resampling`: `max`, `min`, `sum` or `nearest`, or `mode` for categorical data such as land cover. `mode` levels are resampled from full resolution, not from the level above.
+Where 512 is the target tile size in pixels. Each level halves the resolution in both spatial dimensions. Level `0/` is always the full resolution. Levels are averaged by default. A dataset template can choose another method with `ingestion.resampling`: `max`, `min`, `sum` or `nearest`, or `mode` for categorical data such as land cover. Each level is reduced from the one above, so from the second coarsened level on, a `mode` level is the most common class of the level above rather than of the full-resolution cells.
 
 Both flat and pyramid stores are written in **Zarr v3** format with zstd compression. Pyramid levels are also sharded.
 

@@ -43,7 +43,10 @@ class _GridPlugin(BaseDatasetPlugin):
     def fetch_period(self, period_id: str, bbox: list[float], **params: object) -> Any:
         rng = np.random.default_rng(int(period_id[-2:]) + (100 if period_id in self.final else 0))
         if self.categorical:
-            values = rng.integers(1, 6, size=(NY, NX)).astype("float32")
+            # Class codes 0 and 10 with no declared no-data value. The top-left window
+            # [0, 0, 0, 10] keeps its majority class 0 at level 1.
+            values = rng.choice(np.array([0, 10], dtype="uint8"), size=(NY, NX))
+            values[:2, :2] = [[0, 0], [0, 10]]
         else:
             values = rng.normal(5.0, 3.0, size=(NY, NX)).astype("float32")
             values[rng.random((NY, NX)) < 0.1] = np.nan
@@ -188,17 +191,21 @@ def test_a_refreshed_period_is_rewritten_on_every_level(
     _assert_same_store(synced, _rebuild(state, tmp_path, "2026-01-03"), fetched_at_from_level_0=True)
 
 
-def test_mode_levels_are_resampled_from_native_on_append(pyramid_sync: dict[str, Any], tmp_path: Path) -> None:
+def test_mode_levels_are_extended_on_append(pyramid_sync: dict[str, Any], tmp_path: Path) -> None:
     state = pyramid_sync
     state["plugin"] = _GridPlugin(categorical=True)
     state["dataset"]["ingestion"]["resampling"] = "mode"
+    # 255 is a declared class, so the fill value `mode` skips is the next free code.
+    state["dataset"]["classes"] = [{"value": v, "label": str(v)} for v in (0, 10, 255)]
     _ingest(state, "2026-01-03")
     synced = state["store"]
+    assert _root(synced)["1/tg"].fill_value == 254
 
     state["plugin"].available += ["2026-01-04"]
     _ingest(state, "2026-01-04")
 
     assert state["rebuilds"] == 1
+    assert list(_root(synced)["1/tg"][:, 0, 0]) == [0] * 4, "class 0 is data, not a fill value to skip"
     _assert_same_store(synced, _rebuild(state, tmp_path, "2026-01-04"))
 
 
@@ -206,11 +213,7 @@ def test_mode_levels_are_resampled_from_native_on_append(pyramid_sync: dict[str,
 def test_a_changed_resampling_method_rebuilds(
     pyramid_sync: dict[str, Any], tmp_path: Path, before: str | None, after: str
 ) -> None:
-    """Levels reduced with one method must not be extended with another.
-
-    `mode` builds pass `max` to topozarr as a placeholder, so the two are told apart only
-    because the build records the method it actually used.
-    """
+    """Levels reduced with one method must not be extended with another."""
     state = pyramid_sync
     state["plugin"] = _GridPlugin(categorical=True)
     if before is not None:

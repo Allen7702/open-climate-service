@@ -1,7 +1,7 @@
 """Write raster datasets to Icechunk stores with GeoZarr conventions."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, cast
 
@@ -17,6 +17,7 @@ from xarray.backends.zarr import FillValueCoder
 from open_geo_service import storage, writer_lease
 from open_geo_service.shared import layout
 from open_geo_service.shared.branches import WRITE_BRANCH
+from open_geo_service.shared.classes import classification_from_template
 from open_geo_service.shared.crs import store_crs_attrs
 from open_geo_service.shared.geozarr import check_grid_description, grid_geometry, write_gdal_geotransform
 from open_geo_service.shared.provisional import FETCHED_AT
@@ -126,18 +127,10 @@ def _pyramid_levels(ds: xr.Dataset, x_dim: str, y_dim: str) -> int:
     return max(2, min(levels, _PYRAMID_MAX_LEVELS))
 
 
-# Coarsening methods topozarr computes itself, each level block-reduced from the one above.
-# That is valid because they are composable — `nearest` included, since corner-of-corners
-# equals corner-of-native. `nearest` arrived in topozarr 0.1.3 (carbonplan/topozarr#26) and
-# is now delegated rather than recomputed here.
-_COMPOSABLE_METHODS = frozenset({"mean", "max", "min", "sum", "nearest"})
-# Methods topozarr cannot do: non-composable, so each level must be resampled from the
-# native (level-0) array rather than from an already-coarsened parent, and OGS recomputes
-# those levels itself. Only `mode` remains — carbonplan/topozarr#26 is still open for it, and
-# upstream's own note says such methods "must reduce from native instead". Delete this path
-# and the helpers below once it lands.
-_NATIVE_RESAMPLE_METHODS = frozenset({"mode"})
-_RESAMPLING_METHODS = _COMPOSABLE_METHODS | _NATIVE_RESAMPLE_METHODS
+# Pyramid coarsening methods, all computed by topozarr, each level reduced from the one above.
+# For `mode` that makes levels past the first a mode of modes rather than the majority of the
+# native cells; accepted, since pyramids serve display only (CLIM-2100).
+_RESAMPLING_METHODS = frozenset({"mean", "max", "min", "sum", "nearest", "mode"})
 _DEFAULT_RESAMPLING = "mean"
 
 
@@ -162,6 +155,18 @@ def _normalize_resampling_method(raw: object) -> str:
     return method
 
 
+def _unused_code(dtype: np.dtype[Any], class_values: Collection[int]) -> int:
+    """The highest value of an integer *dtype* that no declared class takes."""
+    taken = set(class_values)
+    info = np.iinfo(dtype)
+    code = int(info.max)
+    while code in taken:
+        code -= 1
+        if code < info.min:
+            raise ValueError(f"Every {dtype} value is a declared class, so none is left for no-data")
+    return code
+
+
 def resampling_method_from_template(template: dict[str, Any] | None) -> str:
     """Pyramid coarsening method from a dataset template's ``ingestion.resampling`` field.
 
@@ -181,118 +186,10 @@ def resampling_method_from_template(template: dict[str, Any] | None) -> str:
     return _normalize_resampling_method(raw)
 
 
-def _mode_reduce(values: Any, axis: Any = None, **_kwargs: Any) -> Any:
-    """Majority value over ``axis`` — the reducer xarray's ``coarsen(...).reduce`` calls.
-
-    ``axis`` is the tuple of window axes; flatten them and take the per-cell mode so a
-    coarsened cell keeps a real class code instead of an average. NaNs are ignored.
-    """
-    import numpy as np
-    from scipy import stats  # type: ignore[import-untyped]
-
-    if axis is None:
-        axes: tuple[int, ...] = tuple(range(values.ndim))
-    elif isinstance(axis, (tuple, list)):
-        axes = tuple(int(a) for a in axis)
-    else:
-        axes = (int(axis),)
-    axes = tuple(a % values.ndim for a in axes)
-    keep = [a for a in range(values.ndim) if a not in axes]
-    moved = np.transpose(values, keep + list(axes))
-    flat = moved.reshape(*(values.shape[a] for a in keep), -1)
-    result = stats.mode(flat, axis=-1, nan_policy="omit", keepdims=False)
-    return result.mode
-
-
-def _coarsen_native(da: xr.DataArray, x_dim: str, y_dim: str, factor: int, method: str) -> xr.DataArray:
-    """Coarsen ``da`` by ``factor`` over the spatial dims using a non-composable ``method``.
-
-    ``boundary="trim"`` drops the trailing partial window, so the result is
-    ``floor(size / factor)`` per spatial dim — the same shape topozarr produces by
-    repeatedly halving, so the output drops straight into the level's existing array.
-
-    Only ``mode`` reaches here. ``nearest`` used to as well, but topozarr 0.1.3 does it
-    natively and composably, so it is delegated (see ``_COMPOSABLE_METHODS``).
-    """
-    if method != "mode":
-        raise ValueError(f"unsupported native-resample method {method!r}")
-    return da.coarsen({x_dim: factor, y_dim: factor}, boundary="trim").reduce(_mode_reduce)
-
-
-def _overwrite_native_resampled_levels(
-    store: Any, ds: xr.Dataset, x_dim: str, y_dim: str, levels: int, method: str
-) -> None:
-    """Replace topozarr's coarsened levels with a native resample for categorical data.
-
-    topozarr block-reduces each level from the level above, which is wrong for ``mode``: a
-    coarse cell's majority class must be derived from the native cells it covers, not from an
-    already-coarsened parent, or a locally dominant class can win at coarse zoom while being
-    globally rare. topozarr has still written every level's group/array with the right shape,
-    chunking and encoding, so we recompute levels 1..N-1 straight from the native (level-0)
-    arrays and write the values back in place.
-    """
-    root = zarr.open_group(store, mode="a")
-    spatial_vars = [str(name) for name, da in ds.data_vars.items() if {x_dim, y_dim} <= set(da.dims)]
-    for name in spatial_vars:
-        da = ds[name]
-        t_dim = next((str(d) for d in da.dims if d not in (x_dim, y_dim)), None)
-        for window in _native_batches(da, t_dim):
-            # Loaded a batch at a time: the source is lazy, and scipy's mode cannot take a
-            # dask array.
-            native = da.isel(window).load()
-            for lvl in range(1, levels):
-                target = cast(zarr.Array, cast(zarr.Group, root[str(lvl)])[name])
-                _write_native_resampled(native, target, window, x_dim, y_dim, lvl, method)
-
-
-def _record_resampling_method(store: Any, method: str) -> None:
-    """Replace topozarr's placeholder method in the multiscales metadata with the one used.
-
-    A ``mode`` build passes ``max`` to topozarr, which records ``max``. Left that way, a
-    reader would take the levels for maxima, and a template changed between ``mode`` and
-    ``max`` would look unchanged to ``append_pyramid_levels``.
-    """
-    root = zarr.open_group(store, mode="a")
-    multiscales = root.attrs.get("multiscales")
-    if not isinstance(multiscales, dict):
-        return
-    multiscales = dict(multiscales)
-    multiscales["resampling_method"] = method
-    layout = multiscales.get("layout")
-    if isinstance(layout, list):
-        multiscales["layout"] = [
-            {**entry, "resampling_method": method}
-            if isinstance(entry, dict) and "resampling_method" in entry
-            else entry
-            for entry in layout
-        ]
-    root.attrs["multiscales"] = multiscales
-
-
-def _native_batches(da: xr.DataArray, t_dim: str | None, start: int = 0) -> list[dict[str, slice]]:
-    """Slices of *da* along its leading non-spatial dim, sized to the pyramid region budget."""
-    if t_dim is None:
-        return [{}]
-    step_bytes = max(1, int(da.size // max(1, da.sizes[t_dim])) * da.dtype.itemsize)
-    batch = max(1, _PYRAMID_MAX_REGION_BYTES // step_bytes)
-    return [{t_dim: slice(a, min(a + batch, da.sizes[t_dim]))} for a in range(start, da.sizes[t_dim], batch)]
-
-
-def _write_native_resampled(
-    native: xr.DataArray,
-    target: zarr.Array,
-    window: dict[str, slice],
-    x_dim: str,
-    y_dim: str,
-    level: int,
-    method: str,
-) -> None:
-    """Write level *level* of the loaded *native* slice into its window of *target*."""
-    values = _coarsen_native(native, x_dim, y_dim, 2**level, method).transpose(*native.dims).values
-    # Defensive: clip to the level array's shape if trimming disagrees by a cell.
-    region = tuple(window.get(str(d), slice(0, s)) for d, s in zip(native.dims, target.shape, strict=True))
-    values = values[tuple(slice(0, r.stop - r.start) for r in region)]
-    target[region] = values.astype(target.dtype, copy=False)
+def class_values_from_template(template: dict[str, Any] | None) -> list[int]:
+    """The class codes a dataset template declares, none for a continuous dataset."""
+    classification = classification_from_template(template)
+    return classification.values if classification is not None else []
 
 
 def _write_root_time_coordinate(zarr_store: "Path | Any", ds: xr.Dataset, *, time_dim: str) -> None:
@@ -336,8 +233,8 @@ class _PyramidLevels:
 
     Each level is reduced from the level above in space only, never along time, so a period's
     coarser levels depend on nothing but that period's own slice of level 0. ``write_periods``
-    computes them as ``write_to_icechunk_store`` does (topozarr's kernel from the level above,
-    or a resample from native for ``mode``), so an updated store matches a full rebuild.
+    computes them as ``write_to_icechunk_store`` does (topozarr's kernel from the level above),
+    so an updated store matches a full rebuild.
     """
 
     def __init__(
@@ -404,10 +301,8 @@ class _PyramidLevels:
         """
         from topozarr_core import block_reduce
 
-        native_resample = self.method in _NATIVE_RESAMPLE_METHODS
-        composable_method = "max" if native_resample else self.method
         base_arrays = self.timed_arrays(self.base)
-        x_dim, y_dim, t_dim = self.x_dim, self.y_dim, self.t_dim
+        x_dim, y_dim = self.x_dim, self.y_dim
         spatial = {
             name
             for name, arr in base_arrays.items()
@@ -425,35 +320,22 @@ class _PyramidLevels:
             else:
                 windows.append((index, index + 1))
 
-        base_ds = xr.open_zarr(self.session.store, group="0", zarr_format=3) if native_resample and spatial else None
-        try:
-            for a, b in windows:
-                for name, base_arr in base_arrays.items():
-                    if name not in spatial:
-                        values = base_arr[a:b]
-                        for group in self.groups[1:]:
-                            cast(zarr.Array, group[name])[a:b] = values
-                        continue
-                    if base_ds is not None:
-                        # As _overwrite_native_resampled_levels: from native, not the level above.
-                        window = {t_dim: slice(a, b)}
-                        native = base_ds[name].isel(window).load()
-                        for level, group in enumerate(self.groups[1:], start=1):
-                            target = cast(zarr.Array, group[name])
-                            _write_native_resampled(native, target, window, x_dim, y_dim, level, self.method)
-                        continue
-                    # As topozarr's downsample_level: each level from the stored level above.
-                    stride = tuple(2 if d in (x_dim, y_dim) else 1 for d in _dimension_names(base_arr))
-                    values = np.ascontiguousarray(base_arr[a:b])
+        for a, b in windows:
+            for name, base_arr in base_arrays.items():
+                if name not in spatial:
+                    values = base_arr[a:b]
                     for group in self.groups[1:]:
-                        target = cast(zarr.Array, group[name])
-                        reduced = block_reduce(values, stride, composable_method, target.fill_value)
-                        reduced = reduced[(slice(None), *(slice(0, s) for s in target.shape[1:]))]
-                        values = np.ascontiguousarray(reduced.astype(target.dtype, copy=False))
-                        target[a:b] = values
-        finally:
-            if base_ds is not None:
-                base_ds.close()
+                        cast(zarr.Array, group[name])[a:b] = values
+                    continue
+                # As topozarr's downsample_level: each level from the stored level above.
+                stride = tuple(2 if d in (x_dim, y_dim) else 1 for d in _dimension_names(base_arr))
+                values = np.ascontiguousarray(base_arr[a:b])
+                for group in self.groups[1:]:
+                    target = cast(zarr.Array, group[name])
+                    reduced = block_reduce(values, stride, self.method, target.fill_value)
+                    reduced = reduced[(slice(None), *(slice(0, s) for s in target.shape[1:]))]
+                    values = np.ascontiguousarray(reduced.astype(target.dtype, copy=False))
+                    target[a:b] = values
 
 
 def _open_pyramid_levels(
@@ -701,6 +583,7 @@ def write_to_icechunk_store(
     *,
     crs: str | None = None,
     pyramid_method: str = "mean",
+    class_values: Collection[int] = (),
     commit_message: str = "Materialized dataset",
     before_commit: Callable[[], None] | None = None,
     branch: str = WRITE_BRANCH,
@@ -708,6 +591,9 @@ def write_to_icechunk_store(
     metadata: dict[str, Any] | None = None,
 ) -> str:
     """Write *ds* to an Icechunk store, building a multiscale pyramid when needed.
+
+    ``class_values`` are the codes a categorical dataset declares, which a ``mode`` pyramid's
+    fill value must not take.
 
     ``before_commit`` runs after every write and immediately before the single commit. If it
     raises, nothing is committed and the store keeps its previous state.
@@ -816,11 +702,6 @@ def write_to_icechunk_store(
         # Validate/normalize here too, so a direct caller passing e.g. "MAX" or a mistyped
         # value never reaches topozarr as an invalid CoarseningMethod (falls back to mean).
         pyramid_method = _normalize_resampling_method(pyramid_method)
-        # topozarr only offers composable coarsening (mean/max/min/sum/nearest). For `mode`
-        # it writes valid structure with a placeholder here, then we overwrite the coarsened
-        # levels from native below (see #293 and carbonplan/topozarr#26).
-        native_resample = pyramid_method in _NATIVE_RESAMPLE_METHODS
-        composable_method = "max" if native_resample else pyramid_method
         time_coords: list[str] = []
         if t_dim is not None:
             # Every sync reads level 0's whole time axis (`t`, `fetched_at`) to plan, so the
@@ -831,7 +712,7 @@ def write_to_icechunk_store(
             time_coords = [str(name) for name, coord in ds.coords.items() if coord.dims == (t_dim,)]
             ds = ds.assign_coords({name: ds.variables[name].compute() for name in time_coords})
         pyramid = create_pyramid(
-            ds, levels=levels, x_dim=x_dim, y_dim=y_dim, method=cast(CoarseningMethod, composable_method)
+            ds, levels=levels, x_dim=x_dim, y_dim=y_dim, method=cast(CoarseningMethod, pyramid_method)
         )
         # An encoding given to the write replaces the variable's own, so carry its CF keys over:
         # `fetched_at` is float64 seconds (FETCHED_AT_ENCODING), not whole days.
@@ -855,20 +736,19 @@ def write_to_icechunk_store(
         # across all levels); float variables already use NaN as both data and fill.
         # Only the source's own fill values are declared to readers below: 0 can be a class in
         # categorical data, so a pinned 0 stays a storage default until a template can declare
-        # its no-data code (CLIM-1450).
+        # its no-data code (CLIM-1450). `mode` skips the fill value, so there it is the highest
+        # value no class takes, or class 0 would lose every window it shares with another class.
+        # A sync reduces with the stored fill value, so both paths agree.
         declared_fill_values = dict(pyramid.fill_values)
         for var_name, var_da in ds.data_vars.items():
             if var_da.dtype.kind != "f" and pyramid.fill_values.get(str(var_name)) is None:
-                pyramid.fill_values[str(var_name)] = 0
+                pyramid.fill_values[str(var_name)] = (
+                    _unused_code(var_da.dtype, class_values)
+                    if pyramid_method == "mode" and var_da.dtype.kind in "iu"
+                    else 0
+                )
 
         pyramid.write(session.store, mode="w", max_region_bytes=_PYRAMID_MAX_REGION_BYTES)
-
-        if native_resample:
-            # Categorical data: recompute the coarsened levels from native so class codes /
-            # masks aren't averaged (topozarr wrote them composably above; replace in place).
-            logger.info("Resampling pyramid levels of '%s' from native (%s)", store_path.name, pyramid_method)
-            _overwrite_native_resampled_levels(session.store, ds, x_dim, y_dim, levels, pyramid_method)
-            _record_resampling_method(session.store, pyramid_method)
 
         # topozarr writes each level's `proj:`/`spatial:` attrs, its `spatial_ref` coordinate,
         # and the level's affine in the root `multiscales.layout`. GDAL reads those only from

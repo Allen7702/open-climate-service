@@ -93,8 +93,8 @@ server = [
     # 0.2.2 writes each level's `proj:`/`spatial:` attrs, its `spatial_ref` coordinate and its
     # affine in `multiscales.layout`, and sizes time shards from the source's time chunks. 0.3.0
     # applies the encoding's codecs and drops the 4-D limit. 0.4.0 packs CF-scaled integers per
-    # tile and drops `block_reduce`'s `skipna`. `mode` is still ours (topozarr#26).
-    "topozarr>=0.4.0,<0.5",
+    # tile and drops `block_reduce`'s `skipna`. 0.4.1 adds `mode` (topozarr#26).
+    "topozarr>=0.4.1,<0.5",
     "rioxarray>=0.17",
     # Directly imported (shared/time.py, streaming, openeo).
     "pandas>=3",

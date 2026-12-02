@@ -19,7 +19,6 @@ pytest.importorskip("rioxarray")
 zarr = pytest.importorskip("zarr")
 
 from open_geo_service.data_manager.services.downloader import (  # noqa: E402
-    _coarsen_native,
     _normalize_resampling_method,
     needs_pyramid,
     resampling_method_from_template,
@@ -102,55 +101,6 @@ def test_normalize_resampling_method() -> None:
     assert _normalize_resampling_method("bilinear") == "mean"
 
 
-def _categorical_block_da():
-    # 4x4 class-code grid. Each 2x2 block has a clear majority that differs from its
-    # top-left cell, so mode and nearest give distinguishable results (and mean would
-    # invent codes that don't exist, e.g. mean(99,10,10,10)=32.25).
-    data = np.array(
-        [
-            [99, 10, 20, 20],
-            [10, 10, 20, 30],
-            [30, 30, 40, 41],
-            [30, 31, 40, 40],
-        ],
-        dtype="uint8",
-    )
-    return xr.DataArray(
-        data,
-        dims=("y", "x"),
-        coords={"y": np.arange(4.0), "x": np.arange(4.0)},
-    )
-
-
-def test_coarsen_native_mode_picks_block_majority() -> None:
-    out = _coarsen_native(_categorical_block_da(), "x", "y", 2, "mode").transpose("y", "x")
-    np.testing.assert_array_equal(out.values, np.array([[10, 20], [30, 40]], dtype="uint8"))
-
-
-def test_nearest_is_delegated_to_topozarr() -> None:
-    """`nearest` arrived upstream in topozarr 0.1.3, so OGS no longer computes it.
-
-    It is composable — corner-of-corners equals corner-of-native — so level-from-previous
-    (what topozarr does) and level-from-native (what OGS used to do) agree. Verified
-    byte-identical across a real 3-level pyramid when the delegation was made.
-    """
-    from open_geo_service.data_manager.services.downloader import (
-        _COMPOSABLE_METHODS,
-        _NATIVE_RESAMPLE_METHODS,
-    )
-
-    assert "nearest" in _COMPOSABLE_METHODS
-    assert "nearest" not in _NATIVE_RESAMPLE_METHODS
-    # Still a valid template value — it just takes the upstream path now.
-    assert _normalize_resampling_method("nearest") == "nearest"
-
-
-def test_coarsen_native_only_handles_mode() -> None:
-    """`mode` is the sole remaining local method; anything else is a programming error."""
-    with pytest.raises(ValueError, match="unsupported native-resample method"):
-        _coarsen_native(_categorical_block_da(), "x", "y", 2, "nearest")
-
-
 def test_topozarr_nearest_keeps_the_top_left_cell() -> None:
     """Pin the upstream kernel's corner choice, since our equivalence argument rests on it.
 
@@ -167,11 +117,13 @@ def test_topozarr_nearest_keeps_the_top_left_cell() -> None:
 
 
 def _categorical_pyramid_cube():
-    # Pyramid-sized grid of a few land-cover-style class codes (no 0 background).
+    # Pyramid-sized grid of a few land-cover-style class codes, 0 among them, with no declared
+    # no-data value. The top-left window [0, 0, 0, 10] keeps its majority class 0.
     ny = nx = 2100
-    codes = np.array([10, 20, 30, 40, 50], dtype="uint8")
+    codes = np.array([0, 10, 20, 30, 40], dtype="uint8")
     rng = np.random.default_rng(0)
     data = codes[rng.integers(0, len(codes), size=(ny, nx))]
+    data[:2, :2] = [[0, 0], [0, 10]]
     return xr.Dataset(
         {"landcover": (("y", "x"), data)},
         coords={"y": np.linspace(-2.9, -1.0, ny), "x": np.linspace(28.8, 30.9, nx)},
@@ -190,11 +142,17 @@ def test_write_to_icechunk_store_mode_keeps_class_codes(tmp_path: Path) -> None:
     repo = icechunk.Repository.open(icechunk.local_filesystem_storage(str(store_path)))
     store = repo.readonly_session("ingest").store
 
-    # A coarsened level must contain only real class codes — never an averaged value
-    # (which is exactly what the previous hardcoded "mean" produced for categorical data).
-    with xr.open_zarr(store, group="1", consolidated=False, zarr_format=3) as lvl1:
-        values = np.unique(lvl1["landcover"].values)
-    assert set(int(v) for v in values) <= codes
+    # Every coarsened level holds only real class codes, never an averaged value, and the
+    # store says how its levels were reduced.
+    root = zarr.open_group(store, mode="r")
+    assert root.attrs["multiscales"]["resampling_method"] == "mode"
+    assert root["1/landcover"][0, 0] == 0, "class 0 is data, not a fill value to skip"
+    levels = sorted(k for k in root.group_keys() if k.isdigit() and k != "0")
+    assert len(levels) >= 2
+    for level in levels:
+        with xr.open_zarr(store, group=level, consolidated=False, zarr_format=3) as coarse:
+            values = np.unique(coarse["landcover"].values)
+        assert set(int(v) for v in values) <= codes, level
 
 
 def _uganda_gpp_shaped_cube(nt: int = 2):
