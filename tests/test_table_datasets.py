@@ -939,6 +939,15 @@ def test_a_table_template_is_listed_ingested_synced_and_described_by_its_templat
     assert "Monthly rainfall per district" in client.get("/stac/tables/district_rainfall/README.md").text
     assert "its data source" in client.get("/datasets/district_rainfall", params={"f": "html"}).text
 
+    # A table a template writes takes no pipeline's rows.
+    from open_geo_service.exports.delivery import JobDeliveryContext
+    from open_geo_service.exports.table import plugin
+
+    mapping = plugin.validate_mapping({**_MAPPING, "dataset_id": "district_rainfall"})
+    rendered = plugin.render(_cube([1.0, 2.0]), mapping)
+    report = plugin.send(rendered.content, "tables", context=JobDeliveryContext(source_job_id="j", export_id="p"))
+    assert report.outcome == "rejected" and "written by its data source" in str(report.message)
+
     assert client.post("/sync/district_rainfall", json={}).json()["status"] == "up_to_date"
     with (plugins_dir / "rainfall.csv").open("a", encoding="utf-8") as csv_file:
         csv_file.write("D1,2026-03-31,40,3\n")

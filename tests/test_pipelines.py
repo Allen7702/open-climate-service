@@ -3509,12 +3509,14 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
     from open_geo_service.features import services as feature_services
     from open_geo_service.features import store as feature_store
     from open_geo_service.ingestions import services as ingestion_services
+    from open_geo_service.ingestions.schemas import ArtifactProvenance
     from open_geo_service.jobs import service as job_service_module
     from open_geo_service.jobs.models import JobStatus
     from open_geo_service.openeo import execution
     from open_geo_service.openeo import jobs as openeo_jobs
     from open_geo_service.shared.provenance import record_source
     from open_geo_service.shared.time import stamp_cadence
+    from open_geo_service.tables import store as table_store
 
     # A real registered collection and record index, so the rows are checked against its ids.
     monkeypatch.setattr(ingestion_services, "ARTIFACTS_DIR", tmp_path / "data" / "artifacts")
@@ -3627,6 +3629,9 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
         produced = listed["provenance"]
         assert produced["producer_job_id"] == polled["job_id"], produced
         assert produced["process_sha256"] and [item["dataset_id"] for item in produced["inputs"]] == ["rain_monthly"]
+        # The table's own pipeline still dry-runs against it, as it must after changing its bindings.
+        again = client.post("/pipelines/rain-to-table/dry-run", json={"start": "2025-01-01", "end": "2025-02-28"})
+        assert again.json()["error"] is None and again.json()["report"]["outcome"] == "dry_run", again.json()
 
         # The source is revised: the update runs the pipeline again, and the revised values are current.
         scale[0] = 10.0
@@ -3650,6 +3655,26 @@ def test_end_to_end_a_table_pipeline_keeps_rows_in_ogs_and_replaces_revised_valu
         assert [value for _, _, value in revised] == [value * 10 for _, _, value in first]
         # The revised values replace the first ones: still one row per feature and period.
         assert len(revised) == 4
+
+        # One writer per table: the pipeline that wrote it. Another naming it is refused when
+        # saved, also once the writer is deleted, and the store refuses a write from it anyway.
+        stored = ingestion_services.published_table_artifacts_by_dataset()["rain_districts"]
+        assert stored.provenance is not None and stored.provenance.pipeline_id == "rain-to-table"
+        refused = client.post("/pipelines", json={**_TABLE_SPEC, "id": "rain-again"})
+        assert refused.status_code == 422
+        (check,) = [item for item in refused.json()["detail"]["checks"]["checks"] if item["id"] == "table_dataset"]
+        assert check["status"] == "fail" and "pipeline 'rain-to-table' writes" in check["message"]
+        assert client.delete("/pipelines/rain-to-table").status_code == 204
+        refused = client.post("/pipelines", json={**_TABLE_SPEC, "id": "rain-again"})
+        assert refused.status_code == 422 and "written by pipeline 'rain-to-table'" in refused.text
+        with pytest.raises(ValueError, match="written by pipeline 'rain-to-table'"):
+            table_store.write_rows(
+                dataset_id="rain_districts",
+                collection_id="districts",
+                rows=[],
+                provenance=ArtifactProvenance(producer_job_id="job-2", pipeline_id="rain-again"),
+                pipeline_id="rain-again",
+            )
     finally:
         job_service.shutdown()
         job_service_module.reset_job_service()

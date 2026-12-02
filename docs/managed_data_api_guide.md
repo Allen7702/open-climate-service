@@ -653,8 +653,11 @@ with the class code in `class`. A dry run shows the first rows and checks them a
 without writing.
 
 Pipeline rows do not record `weights` yet: a weighted aggregation is stored with `weights` empty,
-so keep results computed with different weights datasets in separate table datasets. Give each
-table dataset one pipeline; two pipelines writing the same one replace each other's values.
+so keep results computed with different weights datasets in separate table datasets.
+
+A table dataset has one writer: the pipeline that first delivered to it, or the table template of
+the same id. A pipeline whose destination names a table dataset another pipeline or a template
+writes fails its check, and the store refuses a write from any other writer.
 
 `/datasets/{dataset_id}` shows the table's `units` and, under `provenance`, the job that computed
 its latest rows, that job's process graph digest and the datasets it read, as for any dataset a

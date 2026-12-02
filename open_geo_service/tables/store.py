@@ -105,6 +105,7 @@ def write_rows(
     publish: bool = True,
     complete_periods: Collection[str] = (),
     collection_version: str | None = None,
+    pipeline_id: str | None = None,
 ) -> ArtifactRecord:
     """Check *rows* with `check_rows`, merge them into the dataset's file and register the dataset.
 
@@ -112,7 +113,8 @@ def write_rows(
     the rows were produced, for computed rows; the record keeps the latest write's. *publish*
     applies to a new dataset only: a later write keeps the dataset's publication, whatever it is.
     *complete_periods*, period labels such as `2026-01`, are periods *rows* hold in full: a stored
-    row of one of them that *rows* lack is removed.
+    row of one of them that *rows* lack is removed. *pipeline_id* is the pipeline writing the rows,
+    None for a table template's ingest (`require_writer`).
     """
     stamp = _utc(written_at or datetime.now(UTC), "written_at")
 
@@ -129,6 +131,7 @@ def write_rows(
             written_at=stamp,
             provenance=provenance,
             collection_version=collection_version,
+            pipeline_id=pipeline_id,
         )
         existing = latest_record(dataset_id)
         declared = declared_schema(json.loads(table.schema.metadata[SCHEMA_KEY]))
@@ -175,6 +178,28 @@ def write_rows(
         return registered
 
 
+def require_writer(dataset_id: str, pipeline_id: str | None, existing: ArtifactRecord | None = None) -> None:
+    """Refuse a write to a table dataset from another writer than its own: one pipeline, or its template.
+
+    *pipeline_id* is the writing pipeline, None for a table template's ingest. Two writers would
+    replace each other's values, and the record would describe only the latest. *existing* is
+    the dataset's current record, read when not given.
+    """
+    from open_geo_service.tables.templates import get_table_template
+
+    if pipeline_id is not None and get_table_template(dataset_id) is not None:
+        raise ValueError(
+            f"table dataset '{dataset_id}' is written by its data source; a pipeline cannot write it. "
+            "Write to another table dataset"
+        )
+    existing = existing or latest_record(dataset_id)
+    writer = existing.provenance.pipeline_id if existing is not None and existing.provenance is not None else None
+    if writer is not None and writer != pipeline_id:
+        raise ValueError(
+            f"table dataset '{dataset_id}' is written by pipeline '{writer}'; give each pipeline its own table dataset"
+        )
+
+
 def _require_same_sources(
     dataset_id: str, existing: ArtifactRecord | None, provenance: ArtifactProvenance | None
 ) -> None:
@@ -210,6 +235,8 @@ def check_rows(
     written_at: datetime | None = None,
     provenance: ArtifactProvenance | None = None,
     collection_version: str | None = None,
+    check_writer: bool = True,
+    pipeline_id: str | None = None,
 ) -> pa.Table:
     """Return *rows* as the table `write_rows` would merge in, or raise ValueError; nothing is written.
 
@@ -235,12 +262,16 @@ def check_rows(
       data has no value, and 0 would be exported as a measurement.
 
     Rows computed from other datasets than the stored ones, as *provenance* names them, are
-    refused (`_require_same_sources`).
+    refused (`_require_same_sources`), and so are rows from another writer than the dataset's own
+    (`require_writer`): *pipeline_id* names the writing pipeline, None a table template's ingest.
+    *check_writer* is False for rows whose writer is not known yet.
     """
     require_segment_safe_id(dataset_id, "table dataset id")
     require_table_id(dataset_id)
     existing = latest_record(dataset_id)
     declared = _dataset_schema(dataset_id, existing, schema)
+    if check_writer:
+        require_writer(dataset_id, pipeline_id, existing)
     _require_same_sources(dataset_id, existing, provenance)
     fixed: dict[str, str] = {}
     if dataset_column := declared.represented_by("dataset_id"):

@@ -52,6 +52,7 @@ class FakeClient:
 class FakeContext:
     source_job_id: str | None = None
     source_provenance: dict[str, Any] | None = None
+    export_id: str | None = None
 
     def __init__(self: Any) -> None:
         self.checkpoints: dict[str, Any] = {}

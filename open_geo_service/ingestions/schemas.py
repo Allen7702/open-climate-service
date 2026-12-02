@@ -476,6 +476,9 @@ class ArtifactProvenance(BaseModel):
         default=None, description="Id of the Icechunk snapshot the producing job committed."
     )
     ogs_version: str | None = Field(default=None, description="Version of Open Geo Service that ran the producing job.")
+    pipeline_id: str | None = Field(
+        default=None, description="Id of the pipeline that delivered the artifact, for a table dataset it writes."
+    )
     execution: dict[str, Any] | None = Field(
         default=None,
         description=(

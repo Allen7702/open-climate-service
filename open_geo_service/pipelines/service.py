@@ -414,7 +414,12 @@ def dry_run_pipeline(record: PipelineRecord, start: str, end: str) -> DryRunResu
             binding = plugin.target_binding(resolved.references)
             if binding is None:
                 raise ValueError(f"the destination names no target plugin '{plugin.id}' can deliver to")
-            report_model = plugin.send(rendered.content, plugin.delivery_target(binding), dry_run=True)
+            # Named as the pipeline's own deliveries are, so a destination that keeps one writer
+            # (a table dataset) recognises its pipeline.
+            from open_geo_service.exports.delivery import JobDeliveryContext
+
+            context = JobDeliveryContext(export_id=spec.id)
+            report_model = plugin.send(rendered.content, plugin.delivery_target(binding), dry_run=True, context=context)
             report = report_model.model_dump(mode="json")
     except Exception as exc:
         detail = getattr(exc, "detail", None)

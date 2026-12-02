@@ -34,9 +34,11 @@ class JobDeliveryContext:
         load_cursor: Any = None,
         source_job_id: str | None = None,
         source_provenance: dict[str, Any] | None = None,
+        export_id: str | None = None,
     ) -> None:
         self.source_job_id = source_job_id
         self.source_provenance = source_provenance
+        self.export_id = export_id
         self._on_progress = on_progress
         self._is_cancel_requested = is_cancel_requested
         self._save_cursor = save_cursor
@@ -110,6 +112,7 @@ def deliver_named_export(
                 load_cursor=load_cursor,
                 source_job_id=job_id,
                 source_provenance=verified.manifest.provenance,
+                export_id=export_id,
             )
             report = _deliver(verified, export_id, dry_run, context)
     except AlreadyLocked:

@@ -125,6 +125,8 @@ class DeliveryContext(Protocol):
     """The job whose saved result is delivered; None when ``send`` runs standalone."""
     source_provenance: dict[str, Any] | None
     """That job's execution evidence from its export manifest: process graph digest, observed sources."""
+    export_id: str | None
+    """The named export delivered, which is the id of the pipeline that owns it; None when ``send`` runs standalone."""
 
     def report_progress(self, done: int | None = None, total: int | None = None, message: str | None = None) -> None:
         """Persist coarse progress (e.g. chunks sent) for one delivery job."""

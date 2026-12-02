@@ -125,6 +125,8 @@ class TableExportPlugin(BaseExportPlugin):
         checks: list[DestinationCheck] = []
         try:
             store.require_table_id(parsed.dataset_id)
+            _require_no_other_pipeline(parsed.dataset_id, context.export_id)
+            store.require_writer(parsed.dataset_id, context.export_id)
             checks.append(
                 DestinationCheck(id="table_dataset", status="pass", message=f"rows go to '{parsed.dataset_id}'")
             )
@@ -241,6 +243,8 @@ class TableExportPlugin(BaseExportPlugin):
             schema=SCHEMA,
             period_type=period_type,
             written_at=datetime.now(UTC),
+            # The delivery names the pipeline, and `send` checks it is the table's writer.
+            check_writer=False,
         )
         # The store's metadata carries the period type; the payload adds the dataset name.
         metadata = {**(table.schema.metadata or {}), _NAME_KEY: mapping.get("name", mapping["dataset_id"]).encode()}
@@ -290,10 +294,19 @@ class TableExportPlugin(BaseExportPlugin):
         try:
             arguments["collection_version"] = _version_read(context, collection_id) or rendered_for
             if dry_run:
-                store.check_rows(**arguments, period_type=period_type, provenance=_provenance(context))
+                store.check_rows(
+                    **arguments,
+                    period_type=period_type,
+                    provenance=_provenance(context),
+                    pipeline_id=context.export_id if context else None,
+                )
             else:
                 store.write_rows(
-                    **arguments, dataset_name=name, period_type=period_type, provenance=_provenance(context)
+                    **arguments,
+                    dataset_name=name,
+                    period_type=period_type,
+                    provenance=_provenance(context),
+                    pipeline_id=context.export_id if context else None,
                 )
         except ValueError as exc:
             outcome, message = ExportOutcome.REJECTED, str(exc)
@@ -319,8 +332,28 @@ def _provenance(context: DeliveryContext | None) -> ArtifactProvenance | None:
     if context is None or context.source_job_id is None:
         return None
     return ArtifactProvenance(
-        producer_job_id=context.source_job_id, execution=context.source_provenance, ogs_version=__version__
+        producer_job_id=context.source_job_id,
+        execution=context.source_provenance,
+        ogs_version=__version__,
+        pipeline_id=context.export_id,
     )
+
+
+def _require_no_other_pipeline(dataset_id: str, pipeline_id: str) -> None:
+    """Refuse a table dataset another pipeline's destination names, before either has written it."""
+    from open_geo_service.pipelines import store as pipeline_store
+
+    for record in pipeline_store.list_records():
+        destination = record.spec.destination
+        if (
+            record.spec.id != pipeline_id
+            and destination.plugin == TableExportPlugin.id
+            and destination.settings.get("dataset_id") == dataset_id
+        ):
+            raise ValueError(
+                f"pipeline '{record.spec.id}' writes table dataset '{dataset_id}'; "
+                "give each pipeline its own table dataset"
+            )
 
 
 def _version_read(context: DeliveryContext | None, collection_id: str) -> str | None:
