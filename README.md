@@ -60,6 +60,7 @@ make lint   # ruff + mypy + pyright
 make test   # pytest on 2 workers; PYTEST_WORKERS=4 for more
 make test-serial  # pytest in one process, to diagnose a failure
 make test-integration  # fetch from every built-in data source; needs their keys
+make test-s3-hosted  # the S3 tests against a hosted bucket named in .env
 ```
 
 Dependabot opens a weekly PR with the minor and patch updates of the Python dependencies, a separate PR for each major update, and one PR for GitHub Actions updates ([.github/dependabot.yml](.github/dependabot.yml)).

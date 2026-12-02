@@ -99,6 +99,24 @@ def _guarded_connect_ex(self: socket.socket, address: Any) -> int:
     return _connect_ex(self, address)
 
 
+_HOSTED_S3_KEYS = ("bucket", "endpoint", "region", "access_key_id", "secret_access_key")
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    # An option rather than the variables alone: `.env` is loaded into every run, and its
+    # environment reaches the xdist workers, so the variables cannot tell a run to use them.
+    parser.addoption(
+        "--s3-hosted",
+        action="store_true",
+        help="run the S3 tests against the bucket named by GEOSERVICE_TEST_S3_* (in .env), not RustFS",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if config.getoption("--s3-hosted") and not os.environ.get("GEOSERVICE_TEST_S3_BUCKET"):
+        raise pytest.UsageError("--s3-hosted needs GEOSERVICE_TEST_S3_BUCKET, set in .env or the environment")
+
+
 def pytest_sessionstart(session: pytest.Session) -> None:
     # A repeated pytest.main() in one process can reuse this module without running its top
     # level again, so the test instance is set again here, after the previous session's restore.
@@ -107,6 +125,15 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
     socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
     socket.getaddrinfo = _guarded_getaddrinfo
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    # Mark every case that writes to the S3 test bucket, so `-m s3` runs exactly those.
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        on_s3 = callspec is not None and callspec.params.get("storage_backend") == "s3"
+        if on_s3 or "s3_backend" in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.s3)
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
@@ -220,8 +247,22 @@ _RUSTFS_KEY, _RUSTFS_SECRET, _RUSTFS_BUCKET = "geoservice", "geoservice-secret",
 
 
 @pytest.fixture(scope="session")
-def rustfs() -> Generator[str]:
-    """The endpoint of a RustFS server in Docker with an empty test bucket; skipped without Docker."""
+def s3_bucket(request: pytest.FixtureRequest) -> Generator[dict[str, Any]]:
+    """The bucket the S3 tests write to, as `storage` block keys.
+
+    With `--s3-hosted` (`make test-s3-hosted`), the hosted bucket named by the
+    `GEOSERVICE_TEST_S3_*` variables; otherwise an empty one on RustFS in Docker, skipped
+    without Docker. Test prefixes are not removed; a hosted test bucket needs a rule that
+    expires its objects.
+    """
+    if request.config.getoption("--s3-hosted"):
+        hosted = {key: os.environ.get(f"GEOSERVICE_TEST_S3_{key.upper()}") for key in _HOSTED_S3_KEYS}
+        yield {key: value for key, value in hosted.items() if value}
+        return
+    yield from _rustfs()
+
+
+def _rustfs() -> Generator[dict[str, Any]]:
     import docker
     import pyarrow.fs
     from testcontainers.core.container import DockerContainer
@@ -260,22 +301,24 @@ def rustfs() -> Generator[str]:
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(0.2)
-        yield endpoint
+        yield {
+            "bucket": _RUSTFS_BUCKET,
+            "endpoint": endpoint,
+            "region": "us-east-1",
+            "access_key_id": _RUSTFS_KEY,
+            "secret_access_key": _RUSTFS_SECRET,
+        }
     finally:
         container.stop()
 
 
 @pytest.fixture
-def s3_backend(rustfs: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Put `catalog/` in the RustFS bucket, under a prefix of the test's own; returns the `storage` block."""
+def s3_backend(s3_bucket: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Put `catalog/` in the `s3_bucket` test bucket, under a prefix of the test's own; returns the `storage` block."""
     block = {
         "backend": "s3",
-        "bucket": _RUSTFS_BUCKET,
+        **s3_bucket,
         "prefix": f"test-{uuid.uuid4().hex}",
-        "endpoint": rustfs,
-        "region": "us-east-1",
-        "access_key_id": _RUSTFS_KEY,
-        "secret_access_key": _RUSTFS_SECRET,
         "connect_timeout_seconds": 2,
         "timeout_seconds": 10,
         "retries": 1,

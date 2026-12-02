@@ -259,10 +259,16 @@ async def _services() -> AsyncGenerator[None]:
             clean_up_interrupted_ingests()
         except Exception:
             logger.exception("Could not clean up interrupted ingests; continuing startup")
-        try:
-            remove_files_no_record_names()
-        except Exception:
-            logger.exception("Could not remove files left without a record; continuing startup")
+        if os.environ.get(writer_lease.TAKE_OVER_ENV) == "1":
+            # Set by a restore from a data_dir snapshot: the newest vector and table files are
+            # ones no restored record names, and may be the only copy, so they stay until the
+            # datasets are fetched again, for the next ordinary start to remove.
+            logger.warning("Taking over the writer lease: files no record names are kept until the next start")
+        else:
+            try:
+                remove_files_no_record_names()
+            except Exception:
+                logger.exception("Could not remove files left without a record; continuing startup")
         try:
             reconcile_published_branches()
         except Exception:

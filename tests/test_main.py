@@ -203,6 +203,39 @@ async def test_lifespan_runs_pending_store_collections_at_startup_and_periodical
         assert should_stop()
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("take_over", [False, True])
+async def test_a_start_that_takes_over_the_writer_lease_keeps_files_no_record_names(
+    monkeypatch: pytest.MonkeyPatch, take_over: bool
+) -> None:
+    """A restore from an older data_dir takes the lease over; the newest files, which no restored
+    record names, may be the only copy, so they stay until the next ordinary start."""
+    from open_geo_service import writer_lease
+    from open_geo_service.ingestions import services
+
+    removals: list[int] = []
+    monkeypatch.setattr(services, "remove_files_no_record_names", lambda: removals.append(1) or 0)
+    monkeypatch.setattr(services, "collect_pending_garbage_everywhere", lambda: 0)
+    monkeypatch.setattr(services, "measure_missing_statistics", lambda should_stop: 0)
+    monkeypatch.setattr(main.api_config, "is_read_only", lambda: False)
+    if take_over:
+        monkeypatch.setenv(writer_lease.TAKE_OVER_ENV, "1")
+    else:
+        monkeypatch.delenv(writer_lease.TAKE_OVER_ENV, raising=False)
+
+    class _Quiet:
+        def __getattr__(self, name: str) -> object:
+            return lambda *args, **kwargs: None
+
+    for factory in ("get_job_service", "get_openeo_job_service", "get_scheduler_service"):
+        monkeypatch.setattr(main, factory, lambda: _Quiet())
+
+    async with main._lifespan(FastAPI()):
+        pass
+
+    assert removals == ([] if take_over else [1])
+
+
 def test_openapi_lists_each_operation_once(client: TestClient) -> None:
     """A route that also answers HEAD lists only its GET, so no two operations share an id."""
     paths = client.get("/openapi.json").json()["paths"]

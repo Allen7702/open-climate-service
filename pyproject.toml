@@ -208,6 +208,7 @@ addopts = "-m 'not integration'"
 markers = [
     "integration: fetches from a real data source; run with `make test-integration`",
     "local_storage_only: runs on the local disk only, not with `catalog/` in an S3 bucket (`storage_backend`)",
+    "s3: writes to the S3 test bucket; `make test-s3-hosted` runs these against a hosted bucket",
 ]
 
 [tool.mypy]

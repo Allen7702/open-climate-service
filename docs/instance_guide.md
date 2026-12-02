@@ -624,3 +624,92 @@ own see it:
 To move the writer to another machine, stop the old one, move its `data_dir`, then start the new one
 with it. Records, job state and schedules stay in
 `data_dir`; only the records are checked.
+
+### On an S3 bucket
+
+With `catalog/` in a bucket ([In an S3 bucket](data_folder_layout.md#in-an-s3-bucket)), the
+instance is two parts: the bucket, and the writer with its `data_dir`.
+
+**Where the writer runs.** One virtual machine with a persistent block volume for `data_dir`,
+running the same Docker image as on a laptop: EC2 with EBS, or the same on a country's own
+infrastructure. On Kubernetes, a StatefulSet with one replica and a persistent volume.
+
+- **One long-running process.** It holds the writer lease, runs the scheduler and ingests that
+  take minutes to hours, so serverless functions do not fit.
+- **A local disk for `data_dir`.** It holds the records, job state, the download cache and
+  `tmp/`. Network file storage such as EFS is not suitable.
+- **It serves the reads as well.** `catalog/` holds datasets that are not published, so the
+  bucket stays private and every read goes through GeoService, which reads from the bucket.
+  Read-only servers on other machines have no records to serve from yet. Size the machine and
+  its outgoing traffic for the readers.
+- **Time to stop.** A stopping writer releases the lease only after its open requests have
+  finished, which can take longer than the 10 s Docker waits by default (30 s on Kubernetes)
+  before it kills the process. Set `stop_grace_period: 60s` on the service in the compose
+  file, or `terminationGracePeriodSeconds: 60` on Kubernetes. A writer killed before the
+  release leaves the lease unreleased, so the next start needs
+  `GEOSERVICE_TAKE_OVER_WRITER_LEASE=1`. An ingest started from the Data sources page streams
+  its progress until it ends, and the stop waits for it.
+
+**Backups.** The bucket holds the data and `catalog/`; `data_dir` holds the records that say what
+is in it. Back up the writer's volume with the platform's snapshots (EBS snapshots, a provider's
+volume backups, a Kubernetes VolumeSnapshot). `cache/` and `tmp/` can be left out; everything
+else in `data_dir` is needed. Also copy `artifacts/access.json` somewhere outside the volume
+whenever it changes, as a snapshot's copy may grant a reader removed since.
+
+The bucket holds the only copy of the data, so turn on its versioning too (S3 Versioning, with a
+lifecycle rule that expires noncurrent versions after a few weeks), or the provider's object
+backups. A version overwritten or removed by mistake, or by a restore, can then be recovered.
+
+**Restoring** after the writer's volume is lost, from the bucket and the latest snapshot:
+
+1. Put the snapshot's `data_dir` on the new writer's volume.
+2. Put back the dataset restrictions as they were when the writer was lost, before it starts.
+   They are in `artifacts/access.json` ([Private data](authentication.md#private-data)), and
+   the snapshot's copy is as old as the snapshot: a reader removed since would read again, and
+   a dataset restricted since would be served to everyone. Replace it with the copy kept
+   outside the volume (see Backups). Without a current copy, restrict every dataset to
+   operators: write an entry for each dataset folder under the bucket's `catalog/<kind>/`,
+   `"<dataset id>": {"mode": "restricted", "readers": []}`. Keep the writer off public traffic
+   until each dataset is set again with `PUT /datasets/{id}/access`: its readers, or
+   `{"mode": "unrestricted"}` for a public one.
+3. Copy `catalog/vectors/` and `catalog/tables/` under the bucket's prefix to another prefix,
+   or note the time to find their bucket versions by. The writer can write before step 5: it
+   recovers jobs at startup, and a schedule or a pipeline delivery can write to a table. A
+   write keeps only the files its new record names, and a restored record whose file is gone
+   is left out, so the write starts the table over and removes the newer file. A table fed by
+   a pipeline has no provider to fetch it from again.
+4. Start the writer once with `GEOSERVICE_TAKE_OVER_WRITER_LEASE=1`. The lease in the bucket is
+   the lost writer's, so it is refused without the setting. If the lost writer had stopped
+   cleanly, its lease holds a digest of its newer records, which the setting never overrides:
+   delete `writer.json` under the bucket's prefix first, the deliberate choice to start from
+   the snapshot's records.
+5. Fetch again every vector and table dataset updated after the snapshot. Its record names a
+   file that a later version replaced and removed, so it is left out of the listings and the
+   catalog until then. Raster records are brought into step with their stores at startup.
+   A start with the takeover setting keeps the newer files no restored record names, the only
+   copy of data the provider may no longer serve; restart without the setting only after the
+   fetches, as that start removes them.
+6. Check each table dataset's periods (`GET /tables/{id}/rows`) against its file in the copy
+   before the restore counts as done. A table that was started over lacks the earlier periods:
+   fetch them again, or run its pipeline over them (`POST /pipelines/{id}/runs`). Keep the copy
+   until every table is whole.
+
+**Providers.** The writer lease needs a bucket that refuses a create-only write when the object
+exists and a write whose ETag no longer matches. These passed the S3 tests:
+
+| Provider | Version or region | Endpoint |
+| -------- | ----------------- | -------- |
+| RustFS | 1.0.7 (CI) | self-hosted |
+| AWS S3 | `eu-west-2` | none (the default) |
+
+To test another provider, create an empty bucket with a rule that expires objects after a
+day, as the tests leave their prefixes behind. Set these in `.env`, then run
+`make test-s3-hosted`:
+
+```bash
+GEOSERVICE_TEST_S3_BUCKET=
+GEOSERVICE_TEST_S3_ENDPOINT=          # empty for AWS S3
+GEOSERVICE_TEST_S3_REGION=
+GEOSERVICE_TEST_S3_ACCESS_KEY_ID=
+GEOSERVICE_TEST_S3_SECRET_ACCESS_KEY=
+```

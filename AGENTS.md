@@ -48,6 +48,7 @@ make lint     # ruff check + ruff format + mypy + pyright
 make test     # pytest on PYTEST_WORKERS workers (default 2); S3 tests run against RustFS when Docker runs
 make test-serial  # pytest in one process, to diagnose a failure
 make test-integration  # fetch from every built-in data source; needs their keys
+make test-s3-hosted  # the S3 tests against a hosted bucket named in .env (instance guide, "On an S3 bucket")
 make start    # docker compose up --build
 ```
 

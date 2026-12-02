@@ -38,6 +38,9 @@ test-serial: ## Run tests with pytest in one process, to diagnose a failure
 test-integration: ## Fetch from every built-in data source, one at a time; needs every source's key
 	uv run pytest -m integration tests/
 
+test-s3-hosted: ## Run the S3 tests against the hosted bucket named by GEOSERVICE_TEST_S3_* in .env
+	uv run pytest -n $(PYTEST_WORKERS) -m s3 --s3-hosted tests/
+
 # Compose bind-mounts this into the container; a missing file would make Docker
 # create a directory at the mount point, so fail early with guidance instead.
 geoservice.yaml:
