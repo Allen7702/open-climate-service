@@ -8,7 +8,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from os import PathLike
 from pathlib import Path
 from typing import Any
@@ -37,6 +37,8 @@ class ExecutionEvidence:
     # the destination periods the input did not fully cover (CLIM-1302).
     temporal_aggregations: list[dict[str, Any]] = field(default_factory=list)
     snapshots: dict[str, str] = field(default_factory=dict, repr=False)
+    # When this attempt started, before it read anything: a later start read the same or newer inputs.
+    started_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def describe(self) -> dict[str, Any]:
         missing = ["per_output_lineage", "aggregation_semantics"]
@@ -53,6 +55,7 @@ class ExecutionEvidence:
         return {
             "scope": "executed_processes",
             "process_sha256": self.process_sha256,
+            "started_at": self.started_at,
             "sources": list(self.sources),
             "features": list(self.features),
             "spatial_aggregations": list(self.spatial_aggregations),

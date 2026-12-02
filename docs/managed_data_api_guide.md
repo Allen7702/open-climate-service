@@ -625,6 +625,14 @@ in one Parquet file. A revised value replaces the previous one, and its `written
 last changed; the same value written again keeps its row. Rows written for a new version of a
 feature collection replace that collection's rows of other versions. No history is kept.
 
+`computed_at` says when the job that last wrote a value started, and orders the writes: a value
+a later job wrote is never replaced by an earlier job's, so a run delivered late, such as one held
+while its pipeline was paused or sent again after a failure, leaves newer values in place. The
+same value written by a later job keeps its `written_at` and takes the later `computed_at`. A value
+from a table template's data source has no `computed_at`. Nor has one from a job saved before
+`computed_at` existed, whose result does not record when it started: delivered now, it replaces
+the stored values, as every delivery did before. Run its pipeline again rather than delivering it.
+
 Filters: `collection`, `feature`, `start` and `end` (inclusive bounds on `period_start`), `reducer` and
 `weights`. A filter on a column the table does not have is refused with 400. Only published table datasets are served. `GET /tables/{dataset_id}/data.parquet` serves the
 dataset's Parquet file as it is stored.
@@ -708,7 +716,7 @@ A column has a `type` (`string`, `double`, `int32`, `int64`, `bool`, `date`, `ti
 `description`, and optionally a `unit`. There is no duration type, as Apache Iceberg has none:
 store a time span as `int64` with a `unit`, as the aggregation schema's `lead_time` does in `s`.
 A row must name each `required` column, and a column with `nullable: false` must hold a value.
-The store adds `written_at` to every table.
+The store adds `written_at` and `computed_at` to every table.
 
 A column's `represents` tells the store and its readers what it holds, which adds what they do
 with it. The names are the aggregation schema's columns, and a column with one of those names

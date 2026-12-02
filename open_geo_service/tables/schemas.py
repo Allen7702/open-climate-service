@@ -39,6 +39,19 @@ WRITTEN_AT = "written_at"
 
 WRITTEN_AT_DESCRIPTION = "When the value last changed."
 
+COMPUTED_AT = "computed_at"
+"""The column the store adds to every table: when the computation that last wrote the row started.
+
+A write leaves a row a later computation wrote alone, so a result delivered late never replaces a
+newer one. Empty for a row no computation wrote, such as one a table template's source supplied.
+"""
+
+STORE_COLUMNS = {
+    WRITTEN_AT: WRITTEN_AT_DESCRIPTION,
+    COMPUTED_AT: "When the computation that last wrote the value started; empty for a value from a data source.",
+}
+"""The columns the store adds to every table, after the declared ones, with their descriptions."""
+
 TYPES: dict[str, pa.DataType] = {
     "string": pa.string(),
     "double": pa.float64(),
@@ -109,13 +122,19 @@ class TableSchema:
 
     @property
     def names(self) -> list[str]:
-        """The stored columns, in order: the declared ones, then `written_at`."""
-        return [*(column.name for column in self.columns), WRITTEN_AT]
+        """The stored columns, in order: the declared ones, then the store's (`STORE_COLUMNS`)."""
+        return [*(column.name for column in self.columns), *STORE_COLUMNS]
 
     @property
     def arrow(self) -> pa.Schema:
         fields = [pa.field(column.name, TYPES[column.type], nullable=column.nullable) for column in self.columns]
-        return pa.schema([*fields, pa.field(WRITTEN_AT, TYPES["timestamp"], nullable=False)])
+        return pa.schema(
+            [
+                *fields,
+                pa.field(WRITTEN_AT, TYPES["timestamp"], nullable=False),
+                pa.field(COMPUTED_AT, TYPES["timestamp"]),
+            ]
+        )
 
     @property
     def declaration(self) -> dict[str, Any]:
@@ -240,8 +259,8 @@ def parse_schema(declared: object, *, source: str) -> TableSchema:
     names = [column.name for column in columns]
     if len(set(names)) != len(names):
         raise ValueError(f"{where} declares a column more than once")
-    if WRITTEN_AT in names:
-        raise ValueError(f"{where} declares '{WRITTEN_AT}', which the store adds to every table")
+    if reserved := sorted(set(names) & set(STORE_COLUMNS)):
+        raise ValueError(f"{where} declares '{reserved[0]}', which the store adds to every table")
     key = tuple(str(name) for name in _list(declared, "key", where))
     if unknown := sorted(set(key) - set(names)):
         raise ValueError(f"{where} has key columns it does not declare: {unknown}")

@@ -35,10 +35,10 @@ def get_table_rows(
     """Return a published table dataset's rows, as JSON or CSV.
 
     One row per key of the table's schema, with its current values; `written_at` is when they
-    last changed. In a table with a period column, `period` names the period as raster datasets
-    do (`2026-01`, `2026-W01`, `2026`), and `period_end` is its last day, beside the stored first
-    day. A missing value is null in JSON and empty in CSV. A filter on a column the table does
-    not have is refused with 400.
+    last changed, and `computed_at` when the job that last wrote them started. In a table with a
+    period column, `period` names the period as raster datasets do (`2026-01`, `2026-W01`,
+    `2026`), and `period_end` is its last day, beside the stored first day. A missing value is
+    null in JSON and empty in CSV. A filter on a column the table does not have is refused with 400.
     """
     record = _published_table_or_404(dataset_id)
     equals = {name: value for name, value in (("reducer", reducer), ("weights", weights)) if value is not None}

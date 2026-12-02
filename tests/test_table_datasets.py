@@ -80,7 +80,7 @@ def _row(feature_id: str, value: float | None, **extra: Any) -> dict[str, Any]:
     return {"feature_id": feature_id, "period_start": "2026-01-01", "value": value, "reducer": "mean", **extra}
 
 
-def _write(rows: list[dict[str, Any]], written_at: datetime = FIRST) -> Any:
+def _write(rows: list[dict[str, Any]], written_at: datetime = FIRST, computed_at: datetime | None = None) -> Any:
     return store.write_rows(
         dataset_id="precip_districts",
         collection_id="districts",
@@ -88,6 +88,7 @@ def _write(rows: list[dict[str, Any]], written_at: datetime = FIRST) -> Any:
         dataset_name="Precipitation by district",
         period_type="monthly",
         written_at=written_at,
+        computed_at=computed_at,
     )
 
 
@@ -152,13 +153,24 @@ def test_a_revised_value_replaces_the_previous_one(
 
 
 def test_the_same_value_written_again_keeps_its_row_and_written_at() -> None:
-    """So `written_at` says when a value last changed, which an export of changes reads."""
-    _write([_row("D1", 10.0), _row("D2", 20.0)], written_at=FIRST)
-    record = _write([_row("D1", 10.0), _row("D2", 21.0)], written_at=LATER)
+    """So `written_at` says when a value last changed, which an export of changes reads, while
+    `computed_at` moves to the later computation, so an earlier one changing it back cannot win."""
+    _write([_row("D1", 10.0), _row("D2", 20.0)], written_at=FIRST, computed_at=FIRST)
+    record = _write([_row("D1", 10.0), _row("D2", 21.0)], written_at=LATER, computed_at=LATER)
 
     rows = {row["feature_id"]: row for row in store.read_rows(record).to_pylist()}
-    assert rows["D1"]["value"] == 10.0 and rows["D1"]["written_at"] == FIRST
-    assert rows["D2"]["value"] == 21.0 and rows["D2"]["written_at"] == LATER
+    assert rows["D1"]["value"] == 10.0 and (rows["D1"]["written_at"], rows["D1"]["computed_at"]) == (FIRST, LATER)
+    assert rows["D2"]["value"] == 21.0 and (rows["D2"]["written_at"], rows["D2"]["computed_at"]) == (LATER, LATER)
+
+    # The same rows again change nothing, but a new name for them is still taken.
+    same = [_row("D1", 10.0), _row("D2", 21.0)]
+    assert _write(same, written_at=LATER, computed_at=LATER).artifact_id == record.artifact_id
+    renamed = store.write_rows(
+        dataset_id="precip_districts", collection_id="districts", rows=same, dataset_name="Rain", computed_at=LATER
+    )
+    assert (
+        renamed.dataset_name == "Rain" and store.read_rows(renamed).to_pylist() == store.read_rows(record).to_pylist()
+    )
 
 
 def test_a_new_collection_version_replaces_the_collections_rows_and_refuses_rows_for_the_old_one() -> None:

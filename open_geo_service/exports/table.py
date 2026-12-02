@@ -281,7 +281,7 @@ class TableExportPlugin(BaseExportPlugin):
         # The store fills in the current version, refusing rows computed for another: the one the
         # job read, else the one current when the payload was rendered.
         rendered_for = table.column("collection_version")[0].as_py()
-        rows = table.drop_columns(["written_at", "collection_version"]).to_pylist()
+        rows = table.drop_columns(["written_at", "computed_at", "collection_version"]).to_pylist()
         arguments: dict[str, Any] = {
             "dataset_id": table.column("dataset_id")[0].as_py(),
             "collection_id": collection_id,
@@ -293,6 +293,7 @@ class TableExportPlugin(BaseExportPlugin):
         message: str | None = None
         try:
             arguments["collection_version"] = _version_read(context, collection_id) or rendered_for
+            arguments["computed_at"] = _computed_at(context)
             if dry_run:
                 store.check_rows(
                     **arguments,
@@ -354,6 +355,12 @@ def _require_no_other_pipeline(dataset_id: str, pipeline_id: str) -> None:
                 f"pipeline '{record.spec.id}' writes table dataset '{dataset_id}'; "
                 "give each pipeline its own table dataset"
             )
+
+
+def _computed_at(context: DeliveryContext | None) -> datetime | None:
+    """When the delivered job's attempt started, from its execution evidence; None when unknown."""
+    started = (context.source_provenance or {}).get("started_at") if context is not None else None
+    return datetime.fromisoformat(started) if isinstance(started, str) else None
 
 
 def _version_read(context: DeliveryContext | None, collection_id: str) -> str | None:

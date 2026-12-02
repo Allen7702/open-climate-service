@@ -826,7 +826,7 @@ def _build_table_collection(dataset_id: str, artifact: ArtifactRecord, request: 
 
 def _table_dataset_columns(artifact: ArtifactRecord) -> list[dict[str, str]]:
     """`table:columns` for a table dataset: each column its schema declares, with its type, description and unit."""
-    from open_geo_service.tables.schemas import WRITTEN_AT_DESCRIPTION
+    from open_geo_service.tables.schemas import STORE_COLUMNS
     from open_geo_service.tables.store import schema_of, unit_of
 
     declared = schema_of(artifact)
@@ -834,8 +834,8 @@ def _table_dataset_columns(artifact: ArtifactRecord) -> list[dict[str, str]]:
     for field in declared.arrow:
         column = {"name": field.name, "type": str(field.type)}
         described = declared.column(field.name)
-        # Only `written_at` is not declared: the store adds it to every table.
-        description = described.description if described is not None else WRITTEN_AT_DESCRIPTION
+        # Only the store's own columns are not declared: it adds them to every table.
+        description = described.description if described is not None else STORE_COLUMNS[field.name]
         unit = unit_of(artifact, field.name)
         if description:
             column["description"] = description
