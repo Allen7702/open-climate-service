@@ -441,6 +441,8 @@ def test_a_stored_workflow_is_reached_only_by_its_owner_and_operators(people: Pe
     assert client.get("/workflows/mine", headers=other).status_code == 404
     assert client.put("/process_graphs/mine", json=graph, headers=other).status_code == 403
     assert client.delete("/process_graphs/mine", headers=other).status_code == 404
+    # A replacement without its graph is refused and leaves the stored one running.
+    assert client.put("/process_graphs/mine", json={"summary": "Edited"}, headers=people.mine).status_code == 400
     # Nor can it be run by id, synchronously or in a batch job.
     calls_mine = {"process_graph": {"m": {"process_id": "mine", "arguments": {}, "result": True}}}
     assert client.post("/result", json={"process": calls_mine}, headers=people.mine).json() == 3
@@ -452,6 +454,13 @@ def test_a_stored_workflow_is_reached_only_by_its_owner_and_operators(people: Pe
     built_in = "/process_graphs/aggregate_by_features"
     assert client.put(built_in, json=graph, headers=people.mine).status_code == 403
     assert client.delete("/process_graphs/mine", headers=people.operator).status_code == 204
+    # A built-in cannot be deleted; an operator's replacement can, which brings the built-in back.
+    assert client.delete(built_in, headers=people.mine).status_code == 403
+    assert client.put(built_in, json=graph, headers=people.operator).status_code == 200
+    assert client.delete(built_in, headers=people.operator).status_code == 204
+    assert client.get(built_in, headers=people.operator).json()["process_graph"] != graph["process_graph"]
+    assert client.delete(built_in, headers=people.operator).status_code == 403
+    assert client.delete("/process_graphs/mine", headers=people.operator).status_code == 404
 
 
 def test_records_stored_with_authentication_off_are_operator_only(

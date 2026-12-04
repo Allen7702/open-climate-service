@@ -480,7 +480,7 @@ Returns all available workflows: built-ins, instance plugins, and runtime-regist
 |---|---|---|
 | `GET` | `/process_graphs` | List all workflows |
 | `GET` | `/process_graphs/{id}` | Get one workflow |
-| `PUT` | `/process_graphs/{id}` | Create or replace a workflow |
+| `PUT` | `/process_graphs/{id}` | Create or replace a workflow; the body must include a non-empty `process_graph` |
 | `DELETE` | `/process_graphs/{id}` | Delete a runtime-registered workflow |
 
-> Note: `DELETE` only removes runtime-registered workflows. Workflows loaded from `plugins_dir/workflows/` files persist until the file is removed — deleting them via the API has no effect.
+> Note: `DELETE` only removes runtime-registered workflows. Built-in and plugin workflows are read from their files, and deleting one through the API returns `403`; remove the file instead. Deleting a runtime-registered workflow that replaces a built-in or plugin workflow brings that one back.

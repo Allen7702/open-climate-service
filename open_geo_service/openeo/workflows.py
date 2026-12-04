@@ -101,10 +101,7 @@ def put_workflow(process_graph_id: str, body: dict[str, object], by: Principal) 
     pipeline would then run instead.
     """
     record = WorkflowRecord.model_validate({**body, "id": process_graph_id})
-    if by.tier is not Tier.OPERATOR and any(
-        raw.get("id") == process_graph_id
-        for raw in (*_load_builtin_workflows(), *_load_entry_point_workflows(), *_load_plugin_workflows())
-    ):
+    if by.tier is not Tier.OPERATOR and _is_shipped(process_graph_id):
         raise WorkflowAccessError(f"Process graph id '{process_graph_id}' is a built-in or plugin workflow")
 
     def _mutation(records: list[dict[str, object]]) -> WorkflowRecord:
@@ -122,11 +119,11 @@ def put_workflow(process_graph_id: str, body: dict[str, object], by: Principal) 
 
 
 def delete_workflow(process_graph_id: str, by: Principal) -> bool:
-    """Delete a workflow `by` may see from the runtime index; returns True if it existed.
+    """Delete a stored workflow `by` may see; returns True if it existed.
 
-    Note: plugin-backed workflows (loaded from plugins_dir/workflows/) cannot be
-    deleted via the API — they are re-loaded from disk on each request.  To remove
-    a plugin-backed workflow, delete or rename the corresponding JSON file on disk.
+    Deleting a stored workflow that replaces a built-in or plugin workflow brings that one back.
+    Raises WorkflowAccessError when the id is only a built-in or plugin workflow, which is
+    read from its file and cannot be deleted through the API.
     """
 
     def _mutation(records: list[dict[str, object]]) -> bool:
@@ -136,7 +133,21 @@ def delete_workflow(process_graph_id: str, by: Principal) -> bool:
                 return True
         return False
 
-    return _mutate_records(_mutation)
+    if _mutate_records(_mutation):
+        return True
+    if _is_shipped(process_graph_id):
+        raise WorkflowAccessError(
+            f"Process graph '{process_graph_id}' is a built-in or plugin workflow and cannot be deleted"
+        )
+    return False
+
+
+def _is_shipped(process_graph_id: str) -> bool:
+    """Whether a built-in or plugin workflow has this id."""
+    return any(
+        raw.get("id") == process_graph_id
+        for raw in (*_load_builtin_workflows(), *_load_entry_point_workflows(), *_load_plugin_workflows())
+    )
 
 
 def _load_records() -> list[dict[str, object]]:

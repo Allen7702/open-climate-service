@@ -701,6 +701,10 @@ def put_workflow(process_graph_id: str, request: Request, body: dict[str, Any] =
             status_code=400,
             detail=f"Process graph id '{process_graph_id}' conflicts with a predefined process",
         )
+    # The openEO API requires the graph: a body with only metadata replaces the whole workflow.
+    graph = body.get("process_graph")
+    if not isinstance(graph, dict) or not graph:
+        raise HTTPException(status_code=400, detail="'process_graph' is required and must hold at least one node")
     try:
         return workflow_store.put_workflow(process_graph_id, body, by=principal_of(request))
     except workflow_store.WorkflowAccessError as exc:
@@ -710,7 +714,10 @@ def put_workflow(process_graph_id: str, request: Request, body: dict[str, Any] =
 @udp_router.delete("/{process_graph_id}", status_code=204)
 def delete_workflow(process_graph_id: str, request: Request) -> Response:
     """Delete a workflow (user-defined process) the caller owns, or any as an operator."""
-    found = workflow_store.delete_workflow(process_graph_id, by=principal_of(request))
+    try:
+        found = workflow_store.delete_workflow(process_graph_id, by=principal_of(request))
+    except workflow_store.WorkflowAccessError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     if not found:
         raise HTTPException(status_code=404, detail=f"Process graph '{process_graph_id}' not found")
     return Response(status_code=204)
