@@ -24,7 +24,7 @@ from open_geo_service.ingestions.schemas import (
     PublicationStatus,
 )
 from open_geo_service.jobs.models import JobRecord, JobStatus
-from open_geo_service.notifications import webhook
+from open_geo_service.notifications import state as notification_state
 from open_geo_service.openeo import jobs as openeo_jobs
 from open_geo_service.openeo.schemas import OpenEOJobRecord, OpenEOJobStatus
 from open_geo_service.pipelines.schemas import PipelineRecord, PipelineSpec
@@ -106,7 +106,7 @@ def _legacy_instance(root: Path) -> None:
     }
     shared = SharedResults(results=results, clock=ClockBeat(pid=1, host="writer"))
     _write(root / "schedule_results.json", shared.model_dump_json())
-    _write(root / "notifications.json", webhook._State(since=CREATED).model_dump_json())
+    _write(root / "notifications.json", notification_state.State(since=CREATED).model_dump_json())
     reservation = {
         "delivery_job_id": "job-3",
         "export_id": "x",

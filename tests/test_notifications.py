@@ -89,7 +89,7 @@ def test_replay_reconstructs_transitions_when_an_older_failure_appears_late(
 
 def test_a_stale_sender_cannot_settle_another_senders_claim(clock: _Clock) -> None:
     source = "/pipelines/rain"
-    current = notifications._Queued(
+    current = notifications.Queued(
         event_id="rain-run-1:0",
         source=source,
         payload={"status": "failed"},
@@ -99,7 +99,7 @@ def test_a_stale_sender_cannot_settle_another_senders_claim(clock: _Clock) -> No
     )
     notifications.atomic_json(
         notifications._path(),
-        notifications._State(since=clock.now, queue=[current]).model_dump(mode="json"),
+        notifications.State(since=clock.now, queue=[current]).model_dump(mode="json"),
     )
     stale = current.model_copy(update={"claim_id": "stale-sender"})
 

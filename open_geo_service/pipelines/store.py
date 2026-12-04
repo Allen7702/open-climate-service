@@ -89,16 +89,22 @@ def update_record(pipeline_id: str, mutation: Callable[[PipelineRecord], _T]) ->
 def create_record(spec: PipelineSpec, validation: ValidationResult | None = None) -> PipelineRecord:
     """Store a new pipeline with the validation it was saved on; an existing id is refused."""
     target = _path(spec.id)
+    record = new_record(spec, validation)
+    with index_lock(target):
+        if target.exists():
+            raise ValueError(f"A pipeline with id '{spec.id}' already exists")
+        _write_record(record, target)
+    return record
+
+
+def new_record(spec: PipelineSpec, validation: ValidationResult | None = None) -> PipelineRecord:
+    """The record a new pipeline is stored as: revision 1, automating from now when its spec says so."""
     now = utc_now().isoformat()
     if validation is not None:
         validation = validation.model_copy(update={"revision": 1})
     record = PipelineRecord(spec=spec, created_at=now, updated_at=now, validation=validation)
     if automates(spec):
         _start_automation(record, now)
-    with index_lock(target):
-        if target.exists():
-            raise ValueError(f"A pipeline with id '{spec.id}' already exists")
-        _write_record(record, target)
     return record
 
 

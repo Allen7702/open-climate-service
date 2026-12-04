@@ -30,7 +30,7 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
+from pydantic import BaseModel, ConfigDict, HttpUrl, ValidationError
 
 from open_geo_service import config as api_config
 from open_geo_service.jobs.models import (
@@ -39,6 +39,7 @@ from open_geo_service.jobs.models import (
     AUTOMATION_SUCCEEDED_EVENT_TYPE,
     JobEvent,
 )
+from open_geo_service.notifications.state import Health, Queued, State
 from open_geo_service.shared import urls
 from open_geo_service.shared.persistence import atomic_json, index_lock
 from open_geo_service.shared.time import utc_now
@@ -77,32 +78,6 @@ def webhook_url() -> str | None:
     return str(settings.webhook_url) if settings.webhook_url is not None else None
 
 
-class _Health(BaseModel):
-    failed: bool
-    """Whether the last notification queued for the automation says it is failing."""
-    event_id: str
-    time: datetime
-
-
-class _Queued(BaseModel):
-    event_id: str
-    source: str
-    payload: dict[str, Any]
-    attempts: int = 0
-    next_attempt_at: datetime
-    claimed_until: datetime | None = None
-    claim_id: str | None = None
-
-
-class _State(BaseModel):
-    since: datetime
-    health: dict[str, _Health] = Field(default_factory=dict)
-    queue: list[_Queued] = Field(default_factory=list)
-    decided: set[str] = Field(default_factory=set)
-    abandoned: dict[str, str] = Field(default_factory=dict)
-    """Per automation, the failure given up on, whose ending must not be posted either."""
-
-
 def _path() -> Path:
     return api_config.get_data_root() / "notifications.json"
 
@@ -111,12 +86,12 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
-def _read(since: datetime) -> _State:
+def _read(since: datetime) -> State:
     """The stored state; a new one counting events from ``since`` when there is none yet."""
     try:
-        return _State.model_validate_json(_path().read_text(encoding="utf-8"))
+        return State.model_validate_json(_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return _State(since=since)
+        return State(since=since)
 
 
 def _enabled() -> str | None:
@@ -163,7 +138,7 @@ def _event_key(event: JobEvent) -> str:
     return f"{event.source}\n{event.event_id}"
 
 
-def _reconcile(state: _State, events: list[JobEvent]) -> None:
+def _reconcile(state: State, events: list[JobEvent]) -> None:
     """Rebuild health chronologically, queueing each transition not decided before.
 
     Rebuilding matters when a failure is persisted before a success but its live callback
@@ -172,7 +147,7 @@ def _reconcile(state: _State, events: list[JobEvent]) -> None:
     """
     health: dict[str, bool] = {}
     opened: dict[str, str] = {}  # per automation, the failure that started its current episode
-    latest: dict[str, _Health] = {}
+    latest: dict[str, Health] = {}
     for event in sorted(events, key=lambda item: (_utc(item.time), item.event_id)):
         time = _utc(event.time)
         if time < state.since:
@@ -180,7 +155,7 @@ def _reconcile(state: _State, events: list[JobEvent]) -> None:
         failed = event.type == AUTOMATION_FAILED_EVENT_TYPE
         was_failing = health.get(event.source, False)
         health[event.source] = failed
-        latest[event.source] = _Health(failed=failed, event_id=event.event_id, time=time)
+        latest[event.source] = Health(failed=failed, event_id=event.event_id, time=time)
         if failed == was_failing:
             continue
         key = _event_key(event)
@@ -196,7 +171,7 @@ def _reconcile(state: _State, events: list[JobEvent]) -> None:
             continue
         state.decided.add(key)
         state.queue.append(
-            _Queued(
+            Queued(
                 event_id=event.event_id,
                 source=event.source,
                 payload=_payload(event),
@@ -272,7 +247,7 @@ def _send_round(url: str) -> bool:
     now = utc_now()
     with index_lock(_path()):
         state = _read(now)
-        claimed: _Queued | None = None
+        claimed: Queued | None = None
         waiting: set[str] = set()
         for item in state.queue:
             if item.source in waiting:
@@ -293,10 +268,10 @@ def _send_round(url: str) -> bool:
     return True
 
 
-def _settle(state: _State, claimed: _Queued, accepted: bool, now: datetime) -> None:
+def _settle(state: State, claimed: Queued, accepted: bool, now: datetime) -> None:
     """Settle one claim only if this sender still owns it."""
-    kept: list[_Queued] = []
-    dropped: _Queued | None = None
+    kept: list[Queued] = []
+    dropped: Queued | None = None
     for item in state.queue:
         owns = item.event_id == claimed.event_id and item.source == claimed.source and item.claim_id == claimed.claim_id
         if not owns:
@@ -326,7 +301,7 @@ def _settle(state: _State, claimed: _Queued, accepted: bool, now: datetime) -> N
     atomic_json(_path(), state.model_dump(mode="json"))
 
 
-def _post(url: str, item: _Queued) -> bool:
+def _post(url: str, item: Queued) -> bool:
     try:
         response = httpx.post(url, json=item.payload, headers={"Idempotency-Key": item.event_id}, timeout=_TIMEOUT_S)
     except httpx.HTTPError as exc:

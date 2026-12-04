@@ -134,7 +134,7 @@ def _import(connection: sqlite3.Connection, data_root: Path) -> None:
     from open_geo_service.ingestions.schemas import PublicationStatus
     from open_geo_service.ingestions.services import _decode_record
     from open_geo_service.jobs.models import JobRecord
-    from open_geo_service.notifications.webhook import _State as NotificationState
+    from open_geo_service.notifications.state import State as NotificationState
     from open_geo_service.openeo.schemas import OpenEOJobRecord, WorkflowRecord
     from open_geo_service.pipelines.schemas import PipelineRecord
     from open_geo_service.publications.services import managed_dataset_id_for
