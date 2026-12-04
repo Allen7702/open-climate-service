@@ -32,6 +32,15 @@ Portolan recommends zstd, and it gives smaller files than Parquet's default, Sna
 the same write time. Every current Parquet reader reads it.
 """
 
+FEATURE_COMPRESSION_LEVEL = 15
+"""The zstd level of feature collections, as the GeoParquet distribution guide recommends.
+
+Boundaries shrink by a quarter to two fifths against pyarrow's default level (Nepal's districts
+from 1.7 to 1.0 MB) and still write in a tenth of a second; 500,000 points take 1.9 s rather
+than 0.6 s. Tables, exports and job results keep the default level: they are rewritten on every
+sync and can be far larger.
+"""
+
 
 def read_geo_metadata(path: Path | str) -> dict[str, Any] | None:
     """Return a GeoParquet file's `geo` metadata document, or None when it has none.

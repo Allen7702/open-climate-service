@@ -189,10 +189,12 @@ def write_feature_collection(
     the result is silently wrong — so the write does not happen at all.
 
     `write_covering_bbox` is what makes `read_feature_collection`'s bbox argument a pushdown
-    rather than a filter over everything: it writes the GeoParquet 1.1 bbox covering column, so
-    a windowed read skips whole row groups instead of decoding them. For that, a row group must
-    cover a small area, so rows are sorted along a Hilbert curve and row groups are bounded at
-    `ROW_GROUP_SIZE`. Both are Portolan requirements as well.
+    rather than a filter over everything: GeoPandas filters on the bbox covering column, so a
+    windowed read skips whole row groups instead of decoding them. The file is GeoParquet 2.0,
+    so the geometry column's native type also records each row group's bounds, for readers that
+    skip by those. For skipping to work, a row group must cover a small area, so rows are sorted
+    along a Hilbert curve and row groups are bounded at `ROW_GROUP_SIZE`. Both are Portolan
+    requirements as well.
 
     The input is GeoJSON, so its coordinates are WGS 84 by RFC 7946 whatever `store_crs` says.
     A different `store_crs` therefore *reprojects* rather than relabels: tagging WGS 84
@@ -216,9 +218,10 @@ def write_feature_collection(
         frame.to_parquet(
             staging,
             write_covering_bbox=True,
-            schema_version="1.1.0",
+            schema_version="2.0.0",
             row_group_size=ROW_GROUP_SIZE,
             compression=geoparquet.PARQUET_COMPRESSION,
+            compression_level=geoparquet.FEATURE_COMPRESSION_LEVEL,
         )
         storage.write_file(path, staging)
     finally:

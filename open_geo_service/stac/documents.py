@@ -70,8 +70,8 @@ _READING: dict[layout.Kind, str] = {
     'also has a `zarr` asset, the same data as a plain Zarr v3 store: `xr.open_zarr(asset["href"], '
     '**asset["xarray:open_kwargs"])`. Each asset\'s `xarray:open_kwargs` name the full-resolution group of a '
     "multiscale store.",
-    layout.Kind.VECTOR: "A **vector** collection has a `data` asset: one GeoParquet 1.1 file with a `bbox` covering "
-    "column, readable with DuckDB, GeoPandas or any Parquet reader. Its `AGENTS.md` link says how.",
+    layout.Kind.VECTOR: "A **vector** collection has a `data` asset: one GeoParquet 2.0 file with a `bbox` covering "
+    "column, readable with DuckDB or GeoPandas. Its `AGENTS.md` link says how.",
     layout.Kind.TABLE: "A **table** collection has a `data` asset: one Parquet file, whose columns `table:columns` "
     "describes. Its `README.md` link says how to read it and what it joins to.",
 }
@@ -254,7 +254,7 @@ def _feature_agents(dataset_id: str, artifact: ArtifactRecord, request: Request)
         [
             f"# Reading {artifact.dataset_name}",
             "",
-            f"The data is one GeoParquet 1.1 file: {data}",
+            f"The data is one GeoParquet 2.0 file: {data}",
             "",
             f"- One row per feature, identified by `{id_property}`; the geometry is in `{geometry}`.",
             "- A `bbox` covering column holds each feature's bounds, for filtering by area.",

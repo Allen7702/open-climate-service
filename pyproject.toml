@@ -15,11 +15,11 @@ override-dependencies = [
     # through xarray/odc — so we override it to run on a zarr v3 / icechunk backend.
     # The remaining overrides relax other stale upstream lower bounds; safe at runtime.
     "zarr>=3.1.6",
-    "pyarrow>=19.0",
+    "pyarrow>=21",
     "xarray>=2025.12.0",
     "dask>=2024.1.0",
     "dask-geopandas>=0.4",
-    "geopandas>=1.1",
+    "geopandas>=1.2",
     "xvec>=0.3",
     "rioxarray>=0.17",
     "pystac>=1.10",
@@ -98,6 +98,10 @@ server = [
     "rioxarray>=0.17",
     # Directly imported (shared/time.py, streaming, openeo).
     "pandas>=3",
+    # Directly imported by the feature store, which writes GeoParquet 2.0: GeoPandas 1.2 and
+    # pyarrow 21 are the first that write it.
+    "geopandas>=1.2",
+    "pyarrow>=21",
     # Exclusive locks only: on Windows a shared lock needs the `win32` extra (pywin32).
     "portalocker>=4",
     "openeo-pg-parser-networkx>=2026.3.3",

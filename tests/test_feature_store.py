@@ -513,21 +513,26 @@ def test_a_bbox_read_does_not_read_rows_outside_the_bbox() -> None:
     assert list(eastern["orgUnitCode"]) == ["SL-E"]
 
 
-def test_the_written_file_carries_the_covering_bbox_a_pushdown_needs() -> None:
+def test_the_written_file_carries_the_row_group_bounds_a_pushdown_needs() -> None:
     """What makes a windowed read skip row groups rather than decode and discard them.
 
     The returned rows would look the same either way, so the structural claim is checked here:
-    GeoParquet 1.1's `covering.bbox` is present, which is what the reader's bbox argument uses.
+    the `covering.bbox` column the reader's bbox argument filters on, and GeoParquet 2.0's native
+    geometry statistics beside it, which other readers skip by.
     """
     import json
 
     record = _register()
 
-    metadata = _parquet(str(record.path)).schema_arrow.metadata or {}
+    parquet = _parquet(str(record.path))
+    metadata = parquet.schema_arrow.metadata or {}
     geo = json.loads(metadata[b"geo"].decode("utf-8"))
     column = geo["columns"][geo["primary_column"]]
+    names = [parquet.metadata.schema.column(i).path for i in range(parquet.metadata.num_columns)]
+    index = names.index(geo["primary_column"])
 
-    assert geo["version"].startswith("1.1")
+    assert geo["version"] == "2.0.0"
+    assert parquet.metadata.row_group(0).column(index).geo_statistics is not None
     assert "bbox" in column["covering"]
 
 
