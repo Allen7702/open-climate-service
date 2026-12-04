@@ -856,7 +856,10 @@ def test_gated_reads_send_a_browser_to_sign_in_and_declare_the_schemes(
     # STAC declares both schemes and marks what is on this instance, not a source elsewhere.
     raster: dict[str, Any] = {
         "type": "Collection",
+        "stac_version": "1.1.0",
         "id": "rain",
+        "title": "Rain",
+        "description": "Rain.",
         "stac_extensions": [],
         "links": [
             {"rel": "via", "href": "https://source.example/rain"},
@@ -880,7 +883,7 @@ def test_gated_reads_send_a_browser_to_sign_in_and_declare_the_schemes(
     assert all(link["auth:refs"] == ["basic", "bearer"] for link in catalog["links"])
     collection = client.get("/stac/rasters/rain/collection.json", headers=_bearer(CLIENT_SECRET)).json()
     assert collection["assets"]["zarr"]["auth:refs"] == ["basic", "bearer"]
-    assert not any("auth:refs" in link for link in collection["links"][:2])
+    assert not any("auth:refs" in link for link in collection["links"] if link["rel"] in ("via", "license"))
     assert "auth:refs" not in raster["assets"]["zarr"]
 
     # Each OIDC provider is a scheme of its own; without named tokens there is no Basic.

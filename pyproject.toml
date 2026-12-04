@@ -89,6 +89,8 @@ server = [
     # The object interface (`storage/local.py`). A release after 0.12.1 can flush a LocalStore write
     # (obstore#822); until then a local put is GeoService's own flushed write.
     "obstore>=0.12.1,<0.14",
+    # Writes the Portolan catalog files (`stac/portolan.py`).
+    "portolan-core==0.10.0",
     # The bucket policy that opens published datasets to public reads (`storage/bucket_policy.py`),
     # which obstore has no call for.
     "boto3>=1.40,<2",
@@ -269,7 +271,7 @@ dev = [
     "pandas-stubs>=3",
     "pyright>=1.1.411",
     "pytest>=9.1.1",
-    "rashid==0.5.0",
+    "rashid==0.5.2",
     "pytest-xdist>=3.8.0",
     "ruff>=0.16.6",
     "boto3-stubs[s3]>=1.40",

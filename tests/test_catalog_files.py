@@ -142,10 +142,11 @@ def write_one_of_each(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     feature_services.refresh_feature_collection(
         template=DISTRICTS, features={"type": "FeatureCollection", "features": [_box("D1")]}
     )
-    # As a job writes it, so its licence and producers are its sources'.
+    # As a job writes it, so its licence and producers are its sources'. With a blank name, which
+    # a table write accepts: the catalog titles it by its id rather than refusing every document.
     table_store.write_rows(
         dataset_id="rain_districts",
-        dataset_name="Rain by district",
+        dataset_name="  ",
         collection_id="districts",
         rows=[{"feature_id": "D1", "period_start": "2026-01-01", "value": 1.0, "reducer": "mean"}],
         provenance=ArtifactProvenance(
@@ -200,6 +201,7 @@ def test_the_written_catalog_passes_rashid_and_links_only_inside_itself(data: Pa
     errors = [finding for finding in _rashid(catalog) if finding["severity"] == "error"]
 
     assert errors == []
+    assert _documents(catalog)["tables/rain_districts/collection.json"]["title"] == "rain_districts"
     assert set(_documents(catalog)["vectors/districts/collection.json"]["assets"]) == {
         "data",
         "tiles",
@@ -568,8 +570,10 @@ def test_the_bucket_lets_anyone_read_what_is_published_and_unrestricted(
 
     def children() -> dict[str, str]:
         """The `child` links of the vector sub-catalog read from the bucket, by the collection they name."""
-        links = read(f"{catalog}/vectors/catalog.json").json()["links"]
-        return {link["href"].split("/")[-2]: link["href"] for link in links if link["rel"] == "child"}
+        links = [link for link in read(f"{catalog}/vectors/catalog.json").json()["links"] if link["rel"] == "child"]
+        named = {link["href"].split("/")[-2]: link["href"] for link in links}
+        assert len(named) == len(links), "one link to each collection"
+        return named
 
     def parquet(dataset_id: str) -> str:
         folder = f"catalog/vectors/{dataset_id}"
@@ -627,21 +631,21 @@ def test_the_bucket_lets_anyone_read_what_is_published_and_unrestricted(
 
     lakes = {**DISTRICTS, "id": "lakes", "name": "Lakes"}
     with monkeypatch.context() as patched:
-        patched.setattr(catalog_files.portolan, "apply", fail)
+        patched.setattr(catalog_files.portolan, "write", fail)
         feature_services.refresh_feature_collection(
             template=lakes, features={"type": "FeatureCollection", "features": [_box("L1")]}
         )
     assert data_href("lakes") == f"{PUBLIC}/features/lakes/data.parquet"
     # Nor to its style before that is written: a new collection's first write comes before its tiles.
-    apply = catalog_files.portolan.apply
+    write = catalog_files.portolan.write
 
-    def without_its_style(operations: list[Any], sink: Any) -> None:
-        if any(getattr(operation, "key", "") == "vectors/rivers/styles/default.json" for operation in operations):
+    def without_its_style(documents: dict[str, Any], prior_keys: Any, sink: Any) -> None:
+        if "vectors/rivers/styles/default.json" in documents:
             fail()
-        apply(operations, sink)
+        write(documents, prior_keys, sink)
 
     with monkeypatch.context() as patched:
-        patched.setattr(catalog_files.portolan, "apply", without_its_style)
+        patched.setattr(catalog_files.portolan, "write", without_its_style)
         feature_services.refresh_feature_collection(
             template={**DISTRICTS, "id": "rivers", "name": "Rivers"},
             features={"type": "FeatureCollection", "features": [_box("V1")]},
@@ -784,8 +788,8 @@ def test_the_client_lists_every_kind_through_the_relative_links(data: Path) -> N
 
     assert [link["id"] for link in service.datasets()] == [
         "rasters/rain",
-        "vectors/districts",
         "tables/rain_districts",
+        "vectors/districts",
     ]
 
 

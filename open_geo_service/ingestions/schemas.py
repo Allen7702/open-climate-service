@@ -626,6 +626,13 @@ class ArtifactRecord(BaseModel):
     )
 
     @model_validator(mode="after")
+    def _named(self) -> "ArtifactRecord":
+        """A blank name is the dataset id: the catalog titles a collection by it, and Portolan needs a title."""
+        if not self.dataset_name.strip():
+            self.dataset_name = self.dataset_id
+        return self
+
+    @model_validator(mode="after")
     def _shape_matches_the_format(self) -> "ArtifactRecord":
         """Hold each format to its own required shape.
 

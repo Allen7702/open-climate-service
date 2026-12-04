@@ -89,8 +89,7 @@ def _write() -> None:
             bucket_reads.record_open(opened, opened)
             # Read through GeoService, so the styles name their tiles there.
             written = catalog_documents(in_bucket=opened)
-    operations = portolan.plan(written, portolan.managed_keys(sink.documents()))
-    portolan.apply(operations, sink)
+    portolan.write(written, sink.documents(), sink)
     bucket_reads.record_open(opened, _styled(written))
 
 
@@ -128,13 +127,13 @@ class _CatalogSink:
         self._objects = objects
         self._prefix = f"{layout.CATALOG}/"
 
-    def put(self, key: str, body: bytes) -> None:
+    def put(self, key: str, content: bytes, media_type: str) -> None:  # noqa: ARG002 - a file has no media type
         try:
-            if self._objects.get(self._prefix + key) == body:
+            if self._objects.get(self._prefix + key) == content:
                 return
         except FileNotFoundError:
             pass
-        self._objects.put(self._prefix + key, body)
+        self._objects.put(self._prefix + key, content)
 
     def delete(self, key: str) -> None:
         self._objects.delete(self._prefix + key)

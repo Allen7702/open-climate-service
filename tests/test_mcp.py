@@ -34,6 +34,8 @@ _HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "ap
 
 # What the STAC builder would derive from the synthetic store, which it cannot open.
 _RAIN_COLLECTION = {
+    "type": "Collection",
+    "stac_version": "1.1.0",
     "id": "rasters/rain",
     "title": "Rain",
     "description": "Synthetic rain.",
