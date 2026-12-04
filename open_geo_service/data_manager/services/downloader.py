@@ -19,7 +19,12 @@ from open_geo_service.shared import layout
 from open_geo_service.shared.branches import WRITE_BRANCH
 from open_geo_service.shared.classes import classification_from_template
 from open_geo_service.shared.crs import store_crs_attrs
-from open_geo_service.shared.geozarr import check_grid_description, grid_geometry, write_gdal_geotransform
+from open_geo_service.shared.geozarr import (
+    check_grid_description,
+    grid_geometry,
+    name_grid_mapping,
+    write_gdal_geotransform,
+)
 from open_geo_service.shared.provisional import FETCHED_AT
 from open_geo_service.shared.raster_contract import prepare_for_publication
 
@@ -773,11 +778,10 @@ def write_to_icechunk_store(
             transform = entry.get("spatial:transform")
             if geometry is not None and isinstance(transform, list):
                 write_gdal_geotransform(level_group, cast(list[float], transform))
+            name_grid_mapping(level_group, x_dim=x_dim, y_dim=y_dim)
             for name, array in level_group.arrays():
                 if not {x_dim, y_dim} <= set(_dimension_names(array)):
                     continue
-                if "spatial_ref" in level_group:
-                    array.attrs["grid_mapping"] = "spatial_ref"
                 fill = declared_fill_values.get(name)
                 if fill is not None:
                     array.attrs["_FillValue"] = FillValueCoder.encode(fill, np.dtype(array.dtype))

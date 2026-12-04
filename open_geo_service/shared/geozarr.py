@@ -138,6 +138,22 @@ def gdal_geotransform(transform: Sequence[float]) -> str:
     return " ".join(repr(float(v)) for v in (origin_x, step_x, rot_x, origin_y, rot_y, step_y))
 
 
+def name_grid_mapping(group: Any, *, x_dim: str, y_dim: str) -> None:
+    """Name ``spatial_ref`` as the CF ``grid_mapping`` of every array in *group* on both spatial dims.
+
+    GDAL's raster view takes a store's CRS from the data array, not from its group's ``proj:``
+    attributes, so without it ``gdalinfo`` shows no coordinate system. Writes only an array
+    that lacks it, so a call after every append costs nothing once it is set. A no-op when the
+    group has no ``spatial_ref`` array.
+    """
+    if "spatial_ref" not in group.array_keys():
+        return
+    for _, array in group.arrays():
+        dims = {str(d) for d in (array.metadata.dimension_names or ())}
+        if {x_dim, y_dim} <= dims and array.attrs.get("grid_mapping") != "spatial_ref":
+            array.attrs["grid_mapping"] = "spatial_ref"
+
+
 def write_gdal_geotransform(root: Any, transform: Sequence[float]) -> None:
     """Stamp the GDAL ``GeoTransform`` onto a store's CF ``spatial_ref`` grid-mapping array.
 

@@ -126,7 +126,9 @@ Two details matter to any client that reads the store directly:
 The same affine is also written to the `spatial_ref` grid-mapping variable as a GDAL
 `GeoTransform`, in GDAL's own coefficient order (`originX stepX rotX originY rotY stepY`).
 That is what makes the store self-describing to GDAL/QGIS, and it is how a viewer recognises
-a projected grid rather than degrees.
+a projected grid rather than degrees. Each data array names that variable as its CF
+`grid_mapping`: GDAL's raster view reads the CRS from the array, not from the group's `proj:`
+attributes, and without it `gdalinfo` shows no coordinate system.
 
 These attributes are computed from the **stored coordinate arrays** — not from the requested
 bbox. A source may return less than was asked for (CHIRPS ends at 60°N, so a request reaching

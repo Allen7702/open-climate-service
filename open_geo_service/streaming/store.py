@@ -22,7 +22,12 @@ from geozarr_toolkit import create_geozarr_attrs
 from open_geo_service import storage, writer_lease
 from open_geo_service.shared.branches import PUBLISHED_BRANCH, WRITE_BRANCH
 from open_geo_service.shared.crs import store_crs_attrs
-from open_geo_service.shared.geozarr import check_grid_description, grid_geometry, write_gdal_geotransform
+from open_geo_service.shared.geozarr import (
+    check_grid_description,
+    grid_geometry,
+    name_grid_mapping,
+    write_gdal_geotransform,
+)
 from open_geo_service.stac.media_types import is_multiscales_convention
 from open_geo_service.streaming.protocol import GridSpec
 
@@ -476,3 +481,5 @@ def write_geozarr_attrs(store: Any, *, spec: GridSpec, bbox: list[float]) -> Non
     root.attrs.update(attrs)
     if geometry is not None:
         write_gdal_geotransform(root, geometry["transform"])
+    # A flat store's data arrays are at the root; a pyramid's levels carry their own.
+    name_grid_mapping(root, x_dim=spec.x_dim, y_dim=spec.y_dim)

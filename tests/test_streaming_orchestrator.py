@@ -6,6 +6,7 @@ from typing import Any
 import icechunk
 import numpy as np
 import pytest
+import rioxarray  # noqa: F401  # pyright: ignore[reportUnusedImport]  # activates .rio
 import xarray as xr
 
 import open_geo_service.streaming.orchestrator as streaming_orchestrator
@@ -686,7 +687,7 @@ def test_orchestrator_resume_supports_custom_time_dimension(tmp_path: Path) -> N
 
 
 class _DailyGridPlugin(_FakePlugin):
-    """One 2x2 grid per day, so the normalised store gets a `spatial_ref` and a transform."""
+    """One 2x2 grid per day, with its CRS in `spatial_ref` as the built-in plugins return it."""
 
     async def periods(self, start: str, end: str) -> list[str]:
         days = np.arange(np.datetime64(start, "D"), np.datetime64(end, "D") + 1)
@@ -698,7 +699,7 @@ class _DailyGridPlugin(_FakePlugin):
         return xr.Dataset(
             {"t2m": (("t", "y", "x"), np.full((1, 2, 2), value, dtype=np.float32))},
             coords={"t": [np.datetime64(period_id, "D")], "y": [1.5, 0.5], "x": [0.5, 1.5]},
-        )
+        ).rio.write_crs("EPSG:4326")
 
 
 def test_sync_append_keeps_spatial_ref_a_coordinate(tmp_path: Path) -> None:
@@ -731,7 +732,10 @@ def test_sync_append_keeps_spatial_ref_a_coordinate(tmp_path: Path) -> None:
     store = (
         icechunk.Repository.open(icechunk.local_filesystem_storage(str(store_path))).readonly_session("ingest").store
     )
-    assert zarr.open_group(store, mode="r").attrs.get("coordinates") == "spatial_ref"
+    root = zarr.open_group(store, mode="r")
+    assert root.attrs.get("coordinates") == "spatial_ref"
+    # GDAL's raster view finds a flat store's CRS only through its data array (CLIM-2127).
+    assert root["t2m"].attrs.get("grid_mapping") == "spatial_ref"
     ds = xr.open_zarr(store, zarr_format=3)
     try:
         assert list(ds.data_vars) == ["t2m"]
