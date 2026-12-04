@@ -649,6 +649,28 @@ def test_run_process_graph_keeps_runtime_failures_as_500(monkeypatch: pytest.Mon
     assert "Process graph execution failed" in str(getattr(exc, "detail", exc))
 
 
+def test_result_route_refuses_run_udf_without_running_its_code(client: TestClient, tmp_path: Path) -> None:
+    marker = tmp_path / "udf-ran"
+    udf = f"open({str(marker)!r}, 'w').close()\ndef apply_datacube(cube, context):\n    return cube\n"
+
+    response = client.post(
+        "/result",
+        json={
+            "process_graph": {
+                "udf": {
+                    "process_id": "run_udf",
+                    "arguments": {"data": [1, 2, 3], "udf": udf, "runtime": "Python"},
+                    "result": True,
+                }
+            }
+        },
+    )
+
+    assert response.status_code == 400
+    assert not marker.exists()
+    assert "run_udf" not in {p["id"] for p in client.get("/processes").json()["processes"]}
+
+
 def test_result_route_rejects_synchronous_zarr_datacube(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "open_geo_service.openeo.execution.run_process_graph",

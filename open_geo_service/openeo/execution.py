@@ -427,6 +427,12 @@ def _build_process_registry() -> Any:
     return _registry
 
 
+# openeo-processes-dask's run_udf executes the request's Python in the server process, with
+# the data folder, storage credentials and environment in reach. Without a sandbox it is not
+# offered, so a graph that calls it is refused as naming an unknown process.
+_UNSAFE_PROCESSES = frozenset({"run_udf"})
+
+
 def _new_process_registry() -> Any:
     """The base process registry, built from scratch; `_build_process_registry` keeps the one."""
     from openeo_pg_parser_networkx.process_registry import Process, ProcessRegistry
@@ -461,6 +467,8 @@ def _new_process_registry() -> Any:
     install_dask_cancellation()
 
     for name, func in inspect.getmembers(impls_module, inspect.isfunction):
+        if name in _UNSAFE_PROCESSES:
+            continue
         spec: dict[str, Any] = getattr(specs_module, name, None) or {}
         # The module avoids shadowing builtins (`_sum`, `_min`, `_max`); the registry strips the
         # underscore, so the process id is the stripped name and that is what gets recorded.
