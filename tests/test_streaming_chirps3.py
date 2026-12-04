@@ -24,9 +24,14 @@ def _store(end: str, mm_per_day: np.ndarray | None = None) -> xr.Dataset:
     values = np.arange(len(times), dtype="float32") if mm_per_day is None else mm_per_day[: len(times)]
     data = np.broadcast_to(values.reshape(-1, 1, 1) * _MM_PER_DAY, (len(times), 3, 3)).astype("float32")
     attrs = {"units": "kg m-2 s-1", "standard_name": "precipitation_flux", "comment": "Units equivalent to mm/s."}
+    # dynamical.org describes its global grid on the coordinates, whatever window is read.
+    latitude = xr.Variable("latitude", [-1.5, -2.0, -2.5], {"statistics_approximate": {"min": -59.975, "max": 59.975}})
+    longitude = xr.Variable(
+        "longitude", [29.0, 29.5, 30.0], {"statistics_approximate": {"min": -179.975, "max": 179.975}}
+    )
     return xr.Dataset(
         {"precipitation_surface": (("time", "latitude", "longitude"), data, attrs)},
-        coords={"time": times, "latitude": [-1.5, -2.0, -2.5], "longitude": [29.0, 29.5, 30.0]},
+        coords={"time": times, "latitude": latitude, "longitude": longitude},
     )
 
 
@@ -65,6 +70,8 @@ def test_a_day_is_stored_as_its_total_in_mm_north_up(monkeypatch: pytest.MonkeyP
     assert float(day.precip.mean()) == pytest.approx(7.0)
     # The source's attributes describe kg m-2 s-1, so none of them survive the conversion.
     assert day.precip.attrs == {"long_name": "Precipitation", "units": "mm"}
+    # Nor do the source's statistics of its global grid (CLIM-2128).
+    assert not [name for name in day.coords if "statistics_approximate" in day[name].attrs]
     assert day.y.values.tolist() == [-1.5, -2.0, -2.5]
 
 
@@ -117,6 +124,7 @@ def test_a_month_is_the_total_of_its_days_on_its_first_day(monkeypatch: pytest.M
     assert month.t.values[0] == first.astype("datetime64[ns]")
     assert float(month.precip.mean()) == pytest.approx(rain[offset : offset + days].sum(), rel=1e-6)
     assert month.precip.attrs["units"] == "mm"
+    assert not [name for name in month.coords if "statistics_approximate" in month[name].attrs]
 
 
 def test_the_monthly_plugin_always_reads_the_final_stage() -> None:

@@ -88,7 +88,12 @@ class CHIRPS3DailyPlugin(BaseDatasetPlugin):
         precip = ds[_VARIABLE] * _SECONDS_PER_DAY
         # The source attributes describe the rate in kg m-2 s-1, so they are replaced, not kept.
         precip.attrs = {"long_name": "Precipitation", "units": "mm"}
-        return ds.assign({_VARIABLE: precip}).rename({_SOURCE_TIME_DIM: "t"})
+        # A copy, so the cached source keeps its own attributes.
+        ds = ds.assign({_VARIABLE: precip}).rename({_SOURCE_TIME_DIM: "t"}).copy()
+        # The coordinates' statistics describe the source's global grid, not this window.
+        for name in ds.coords:
+            ds[name].attrs.pop("statistics_approximate", None)
+        return ds
 
     def _prepare(self, source: xr.Dataset, bbox: list[float]) -> xr.Dataset:
         ds = source.rio.write_crs("EPSG:4326")
