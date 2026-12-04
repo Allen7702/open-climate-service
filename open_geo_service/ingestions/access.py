@@ -115,7 +115,9 @@ def set_policy(dataset_id: str, access: DatasetAccess) -> DatasetAccess:
     """Store the dataset's policy and rewrite the catalog, which marks a restricted dataset as needing sign-in.
 
     Raises AccessRefused when restricting a dataset while authentication is off: every caller then
-    runs with the operator tier, so the restriction would admit everyone.
+    runs with the operator tier, so the restriction would admit everyone. Raises
+    `bucket_policy.PublicReadsNotClosed`, with the policy stored, when the bucket may still let
+    anyone read the dataset.
     """
     global _write_count
     if access.mode == "restricted" and not authentication_on():
@@ -136,8 +138,10 @@ def set_policy(dataset_id: str, access: DatasetAccess) -> DatasetAccess:
         storage.write_state(path, json.dumps(current, indent=2, sort_keys=True).encode())
         _write_count += 1
     from open_geo_service.ingestions import services
+    from open_geo_service.stac import catalog_files
 
     services.rewrite_catalog()
+    catalog_files.require_public_reads_closed()
     return policy(dataset_id)
 
 

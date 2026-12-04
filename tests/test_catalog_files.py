@@ -6,16 +6,21 @@ rather than the `client` fixture writing it before a `/stac` request.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
+import time
+import types
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import botocore.exceptions
+import httpx
 import numpy as np
 import obstore
 import pandas as pd
@@ -25,7 +30,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from open_geo_service import config as api_config
-from open_geo_service import storage
+from open_geo_service import storage, writer_lease
 from open_geo_service.data_manager.services import downloader
 from open_geo_service.features import services as feature_services
 from open_geo_service.features import templates as feature_templates
@@ -46,10 +51,17 @@ from open_geo_service.main import app
 from open_geo_service.shared import layout, versions
 from open_geo_service.stac import catalog_files
 from open_geo_service.stac import services as stac_services
-from open_geo_service.storage.s3 import S3Objects
+from open_geo_service.storage import bucket_policy
+from open_geo_service.storage.s3 import S3Objects, S3Settings
 from open_geo_service.tables import store as table_store
+from tests.test_authentication import (
+    OPERATOR_SECRET,
+    _bearer,  # pyright: ignore[reportPrivateUsage]
+    _turn_on,  # pyright: ignore[reportPrivateUsage]
+)
 
 PUBLIC = "https://geo.example.org"
+OPERATOR = _bearer(OPERATOR_SECRET)
 PRODUCER = [{"name": "Example Agency", "url": "https://agency.example.org", "roles": ["producer", "licensor"]}]
 SOURCE = "https://agency.example.org/data"
 RAIN = {
@@ -475,6 +487,294 @@ def test_stac_serves_the_folder_as_a_static_host_would(
     )
     assert client.get("/features/districts/data.parquet").status_code == 200
     assert len(client.get("/tables/rain_districts/rows").json()["items"]) == 2
+
+
+@pytest.fixture
+def public_bucket(s3_backend: dict[str, Any]) -> Generator[S3Settings]:
+    """`catalog/` in the S3 test bucket, with `public_reads` and `public_url`; this test's statements are removed after.
+
+    Only its own, as a hosted test bucket is shared; and not through the writer, whose lease a test
+    may have released.
+    """
+    bucket = S3Settings.from_config(s3_backend)
+    base = (
+        f"{bucket.endpoint}/{bucket.bucket}"
+        if bucket.endpoint
+        else f"https://{bucket.bucket}.s3.{bucket.region}.amazonaws.com"
+    )
+    s3_backend |= {"public_reads": True, "public_url": f"{base}/{bucket.under_prefix('catalog')}"}
+    settings = S3Settings.from_config(s3_backend)
+    yield settings
+    client = bucket_policy._client(settings)  # pyright: ignore[reportPrivateUsage]
+    ours = {bucket_policy.statement_id(dataclasses.replace(settings, prefix=p)) for p in _test_prefixes(settings)}
+    policy = _bucket_policy(settings)
+    kept = [statement for statement in _statements(policy) if statement.get("Sid") not in ours]
+    if kept:
+        client.put_bucket_policy(Bucket=settings.bucket, Policy=json.dumps({**policy, "Statement": kept}))
+    elif policy:
+        client.delete_bucket_policy(Bucket=settings.bucket)
+
+
+def _test_prefixes(settings: S3Settings) -> tuple[str, str]:
+    """This test's prefix, and the one it gives another instance in the same bucket."""
+    return settings.prefix, f"{settings.prefix}-b"
+
+
+def _bucket_policy(settings: S3Settings) -> dict[str, Any]:
+    try:
+        policy = bucket_policy._client(settings).get_bucket_policy(Bucket=settings.bucket)["Policy"]  # pyright: ignore[reportPrivateUsage]
+    except botocore.exceptions.ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "NoSuchBucketPolicy":
+            return {}
+        raise
+    return json.loads(policy)
+
+
+def _statements(policy: dict[str, Any]) -> list[dict[str, Any]]:
+    statements = policy.get("Statement", [])
+    return [statements] if isinstance(statements, dict) else statements
+
+
+def test_the_bucket_lets_anyone_read_what_is_published_and_unrestricted(
+    public_bucket: S3Settings, data: Path, monkeypatch: pytest.MonkeyPatch, restart_writer: Callable[[], None]
+) -> None:
+    settings = public_bucket
+    catalog = str(settings.public_url)
+
+    def read(url: str, status: int = 200) -> httpx.Response:
+        """A read of *url* without credentials, repeated for up to 30 s until it answers *status*.
+
+        RustFS applies a bucket policy change at once. AWS takes about five minutes to apply a
+        change to who may read a key, answering reads of it both ways meanwhile, so on AWS a
+        check passes once one read answers as the policy now says: it shows what the policy
+        names, not that every front end applies it yet.
+        """
+        deadline = time.monotonic() + 30
+        while (response := httpx.get(url)).status_code != status and time.monotonic() < deadline:
+            time.sleep(0.5)
+        return response
+
+    def answers(url: str, status: int) -> bool:
+        """Whether a read of *url* without credentials answers *status* within 30 s."""
+        return read(url, status).status_code == status
+
+    def anonymous(key: str, status: int) -> bool:
+        """Whether a read of *key*, a data folder key, from the bucket without credentials answers *status*."""
+        return answers(f"{catalog}/{key.removeprefix('catalog/')}", status)
+
+    def stac_link(dataset_id: str) -> str:
+        links = TestClient(app).get(f"/datasets/{dataset_id}").json()["links"]
+        return next(link["href"] for link in links if link["rel"] == "stac")
+
+    def children() -> dict[str, str]:
+        """The `child` links of the vector sub-catalog read from the bucket, by the collection they name."""
+        links = read(f"{catalog}/vectors/catalog.json").json()["links"]
+        return {link["href"].split("/")[-2]: link["href"] for link in links if link["rel"] == "child"}
+
+    def parquet(dataset_id: str) -> str:
+        folder = f"catalog/vectors/{dataset_id}"
+        return f"{folder}/{storage.files(data / folder, '.parquet')[0].name}"
+
+    # Another instance's statement, under another prefix, is kept by every write of this one's.
+    elsewhere = dataclasses.replace(settings, prefix=_test_prefixes(settings)[1])
+    if _bucket_policy(settings):
+        bucket_policy.allow_public_reads(elsewhere, ["catalog/catalog.json"])
+    else:
+        # As one statement can be written: an object, not a list of one.
+        statement = {
+            "Sid": bucket_policy.statement_id(elsewhere),
+            "Effect": "Allow",
+            "Principal": "*",
+            "Action": "s3:GetObject",
+            "Resource": f"arn:aws:s3:::{settings.bucket}/{elsewhere.under_prefix('catalog/catalog.json')}",
+        }
+        policy = json.dumps({"Version": "2012-10-17", "Statement": statement})
+        bucket_policy._client(settings).put_bucket_policy(Bucket=settings.bucket, Policy=policy)  # pyright: ignore[reportPrivateUsage]
+    feature_services.refresh_feature_collection(
+        template={**DISTRICTS, "id": "regions", "name": "Regions"},
+        features={"type": "FeatureCollection", "features": [_box("R1")]},
+        publish=False,
+    )
+    for key in ("catalog/catalog.json", "catalog/vectors/catalog.json", parquet("districts")):
+        assert anonymous(key, 200), key
+    assert anonymous("catalog/rasters/rain/rain.icechunk/repo", 200)
+    # Not a dataset before it is published.
+    assert anonymous(parquet("regions"), 403)
+    feature_services.refresh_feature_collection(
+        template={**DISTRICTS, "id": "regions", "name": "Regions"},
+        features={"type": "FeatureCollection", "features": [_box("R1")]},
+    )
+    assert anonymous(parquet("regions"), 200)
+
+    # The API sends clients there, and a style read from there names its tiles there too.
+    assert stac_link("districts") == f"{catalog}/vectors/districts/collection.json"
+    assert answers(stac_link("districts"), 200)
+    assets = TestClient(app).get("/collections/districts").json()["assets"]
+    for name in ("data", "tiles", "style"):
+        assert assets[name]["href"].startswith(f"{catalog}/vectors/districts/"), name
+        assert answers(assets[name]["href"], 200), name
+    (source,) = read(assets["style"]["href"]).json()["sources"].values()
+    assert source["url"] == f"pmtiles://{assets['tiles']['href']}"
+    icechunk = TestClient(app).get("/collections/rain").json()["assets"]["icechunk"]["href"]
+    assert icechunk.startswith(f"{catalog}/rasters/rain/") and answers(f"{icechunk}repo", 200)
+
+    # Not before the catalog's documents for a dataset are in the bucket, nor for one left out of it.
+    def data_href(dataset_id: str) -> str:
+        return TestClient(app).get(f"/collections/{dataset_id}").json()["assets"]["data"]["href"]
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("refused")
+
+    lakes = {**DISTRICTS, "id": "lakes", "name": "Lakes"}
+    with monkeypatch.context() as patched:
+        patched.setattr(catalog_files.portolan, "apply", fail)
+        feature_services.refresh_feature_collection(
+            template=lakes, features={"type": "FeatureCollection", "features": [_box("L1")]}
+        )
+    assert data_href("lakes") == f"{PUBLIC}/features/lakes/data.parquet"
+    # Nor to its style before that is written: a new collection's first write comes before its tiles.
+    apply = catalog_files.portolan.apply
+
+    def without_its_style(operations: list[Any], sink: Any) -> None:
+        if any(getattr(operation, "key", "") == "vectors/rivers/styles/default.json" for operation in operations):
+            fail()
+        apply(operations, sink)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(catalog_files.portolan, "apply", without_its_style)
+        feature_services.refresh_feature_collection(
+            template={**DISTRICTS, "id": "rivers", "name": "Rivers"},
+            features={"type": "FeatureCollection", "features": [_box("V1")]},
+        )
+    assets = TestClient(app).get("/collections/rivers").json()["assets"]
+    assert assets["data"]["href"].startswith(f"{catalog}/vectors/rivers/")
+    assert assets["style"]["href"] == f"{PUBLIC}/features/rivers/styles/default.json"
+    with monkeypatch.context() as patched:
+        patched.setattr(catalog_files.documents, "collection_readme", fail)
+        catalog_files.write_catalog()
+    assert data_href("lakes") == f"{PUBLIC}/features/lakes/data.parquet"
+    catalog_files.write_catalog()
+    assert data_href("lakes").startswith(f"{catalog}/vectors/lakes/")
+
+    # Nor while it is restricted, to operators or to named readers.
+    _turn_on(monkeypatch)
+    client = TestClient(app)
+    for body in ({"mode": "restricted", "readers": []}, {"mode": "restricted", "readers": ["token:notebook"]}):
+        assert client.put("/datasets/regions/access", json=body, headers=OPERATOR).status_code == 200
+        assert anonymous(parquet("regions"), 403)
+        assert anonymous("catalog/vectors/regions/collection.json", 403)
+        assert anonymous(parquet("districts"), 200)
+        # The catalog read from the bucket names it on GeoService, which takes the readers' sign-in.
+        on_geoservice = f"{PUBLIC}/stac/vectors/regions/collection.json"
+        assert children()["regions"] == on_geoservice and children()["districts"] == "./districts/collection.json"
+        assert f"({on_geoservice})" in read(f"{catalog}/vectors/README.md").text
+        data_href = client.get("/collections/regions", headers=OPERATOR).json()["assets"]["data"]["href"]
+        assert data_href == f"{PUBLIC}/features/regions/data.parquet"
+    # Nor at all once it is left out of the catalog, as a collection that cannot be described is.
+    readme = catalog_files.documents.collection_readme
+
+    def no_readme_for_regions(kind: layout.Kind, dataset_id: str, request: Any) -> str:
+        if dataset_id == "regions":
+            raise RuntimeError("an unreadable footer")
+        return readme(kind, dataset_id, request)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(catalog_files.documents, "collection_readme", no_readme_for_regions)
+        catalog_files.write_catalog()
+        assert "regions" not in children()
+        assert "vectors/regions/" not in read(f"{catalog}/vectors/README.md").text
+    client.put("/datasets/regions/access", json={"mode": "unrestricted"}, headers=OPERATOR)
+    assert anonymous(parquet("regions"), 200)
+    assert children()["regions"] == "./regions/collection.json"
+
+    # A policy the bucket refuses, as one past its size limit, leaves nothing open rather than the old one.
+    boto = bucket_policy._client(settings)  # pyright: ignore[reportPrivateUsage]
+    put = boto.put_bucket_policy
+    too_large = botocore.exceptions.ClientError({"Error": {"Code": "PolicyTooLarge"}}, "PutBucketPolicy")
+    denied = botocore.exceptions.ClientError({"Error": {"Code": "AccessDenied"}}, "PutBucketPolicy")
+    refusals: list[botocore.exceptions.ClientError] = []
+
+    def refuse(**kwargs: Any) -> Any:
+        if refusals:
+            raise refusals.pop()
+        return put(**kwargs)
+
+    monkeypatch.setattr(boto, "put_bucket_policy", refuse)
+    restrict = {"mode": "restricted", "readers": []}
+    refusals[:] = [too_large]
+    assert client.put("/datasets/regions/access", json=restrict, headers=OPERATOR).status_code == 200
+    assert anonymous(parquet("regions"), 403) and anonymous(parquet("districts"), 403)
+    assert stac_link("districts") == "/stac/vectors/districts/collection.json"
+    (source,) = client.get("/stac/vectors/districts/styles/default.json").json()["sources"].values()
+    assert source["url"].startswith(f"pmtiles://{PUBLIC}/")
+    # With no statement left to remove, a refusal is only logged, and the documents are written.
+    refusals[:] = [too_large]
+    assert client.put("/datasets/regions/access", json={"mode": "unrestricted"}, headers=OPERATOR).status_code == 200
+    assert not refusals and not catalog_files.catalog_behind()
+    assert anonymous(parquet("districts"), 403)
+    catalog_files.write_catalog()
+    assert anonymous(parquet("districts"), 200)
+
+    # A statement that can be neither rewritten nor removed may still open a restricted dataset:
+    # the restriction answers 503, and the retry closes it once the bucket takes the policy.
+    refusals[:] = [denied, denied]
+    assert client.put("/datasets/regions/access", json=restrict, headers=OPERATOR).status_code == 503
+    assert anonymous(parquet("regions"), 200) and catalog_files.catalog_behind()
+    # A records write meanwhile only logs it, as its record is written: a table keeps its new file.
+    refusals[:] = [denied, denied]
+    rows = [{"feature_id": "D1", "period_start": "2026-01-02", "value": 3.0, "reducer": "mean"}]
+    table_store.write_rows(dataset_id="rain_districts", collection_id="districts", rows=rows)
+    assert len(client.get("/tables/rain_districts/rows", headers=OPERATOR).json()["items"]) == 2
+    catalog_files.retry_catalog_if_behind()
+    assert anonymous(parquet("regions"), 403)
+    client.put("/datasets/regions/access", json={"mode": "unrestricted"}, headers=OPERATOR)
+
+    # As does a lease lost before the rewrite, a catalog that cannot be built, or a policy write
+    # that fails otherwise, as on a lost lease.
+    def unbuildable() -> None:
+        raise RuntimeError("cannot read the records")
+
+    def lease_lost(*args: Any) -> None:
+        raise writer_lease.WriterLeaseHeld("the lease may be lost")
+
+    # Only the rewrite's check: the records write before it checks the lease too.
+    rewrite_lease = types.SimpleNamespace(ensure_held=lease_lost)
+    failures = (
+        (catalog_files, "writer_lease", rewrite_lease),
+        (catalog_files, "catalog_documents", unbuildable),
+        (bucket_policy, "_client", lease_lost),
+    )
+    for module, name, failure in failures:
+        with monkeypatch.context() as patched:
+            patched.setattr(module, name, failure)
+            assert client.put("/datasets/regions/access", json=restrict, headers=OPERATOR).status_code == 503, name
+        assert anonymous(parquet("regions"), 200)
+        catalog_files.retry_catalog_if_behind()
+        assert anonymous(parquet("regions"), 403)
+        client.put("/datasets/regions/access", json={"mode": "unrestricted"}, headers=OPERATOR)
+        assert anonymous(parquet("regions"), 200)
+
+    # Nothing while every read needs sign-in, from the writer's start.
+    _turn_on(monkeypatch, require_for_read=True)
+    restart_writer()
+    assert anonymous("catalog/catalog.json", 403)
+    assert anonymous(parquet("districts"), 403)
+    sids = [statement.get("Sid") for statement in _statements(_bucket_policy(settings))]
+    assert bucket_policy.statement_id(settings) not in sids and bucket_policy.statement_id(elsewhere) in sids
+    # A stopped writer writes no policy, as it writes nothing else to the bucket.
+    with pytest.raises(writer_lease.WriterLeaseHeld):
+        bucket_policy.allow_public_reads(settings, ["catalog/catalog.json"])
+
+    # A writer that cannot close what it opened does not start.
+    _turn_on(monkeypatch)
+    writer_lease.release_all()  # each start as a new process
+    restart_writer()
+    writer_lease.release_all()
+    assert anonymous(parquet("districts"), 200)
+    _turn_on(monkeypatch, require_for_read=True)
+    refusals[:] = [denied, denied]
+    with pytest.raises(bucket_policy.PublicReadsNotClosed):
+        restart_writer()
 
 
 def test_the_client_lists_every_kind_through_the_relative_links(data: Path) -> None:

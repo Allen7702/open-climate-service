@@ -148,12 +148,15 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 @pytest.fixture(autouse=True)
 def _integration(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Let a test marked `integration` reach the network.
+    """Let a test marked `integration`, or an S3 test run against the hosted bucket, reach the network.
 
-    These tests are left out of a plain run and run with `make test-integration`, which assumes
-    the key of every data source is set up, so that no source goes untested unnoticed.
+    Integration tests are left out of a plain run and run with `make test-integration`, which
+    assumes the key of every data source is set up, so that no source goes untested unnoticed.
+    With `--s3-hosted`, the bucket policy calls (boto3) and the tests' anonymous reads go through
+    Python's sockets, unlike obstore.
     """
-    if request.node.get_closest_marker("integration") is None:
+    hosted_s3 = request.config.getoption("--s3-hosted") and request.node.get_closest_marker("s3") is not None
+    if request.node.get_closest_marker("integration") is None and not hosted_s3:
         return
     monkeypatch.setattr(socket.socket, "connect", _connect)
     monkeypatch.setattr(socket.socket, "connect_ex", _connect_ex)

@@ -206,6 +206,8 @@ def test_a_storage_block_that_cannot_reach_a_bucket_is_refused_naming_the_key(mo
         ({"backend": "s3", "bucket": "b", "endpoint": "s3.example.org"}, "storage.endpoint"),
         ({"backend": "s3", "bucket": "b", "access_key_id": "only-the-id"}, "access_key_id and secret_access_key"),
         ({"backend": "s3", "bucket": "b", "buckett": "typo"}, "unknown keys for the s3 backend: buckett"),
+        ({"backend": "s3", "bucket": "b", "public_url": "https://cdn.example.org"}, "needs public_reads: true"),
+        ({"backend": "s3", "bucket": "b", "public_reads": True, "public_url": "cdn.example.org"}, "storage.public_url"),
         ({"backend": "local", "bucket": "b"}, "no other keys for the local backend"),
         ({"backend": "azure"}, "must be local or s3"),
     ]:

@@ -25,6 +25,7 @@ from open_geo_service.jobs.models import JobLink, JobRecord
 from open_geo_service.jobs.service import get_job_service
 from open_geo_service.shared import layout
 from open_geo_service.shared.urls import mount_prefix
+from open_geo_service.storage import bucket_policy
 
 ingestions_router = APIRouter()
 datasets_router = APIRouter()
@@ -213,12 +214,17 @@ def set_dataset_access(dataset_id: str, body: DatasetAccess) -> DatasetAccess:
     Allowed on a dataset id nothing has been ingested or published to yet, so sensitive data is
     restricted before its first version exists. The policy holds for every later version of the
     dataset (`docs/authentication.md`, "Private data"). Refused with 409 while authentication is
-    off, when it would admit everyone.
+    off, when it would admit everyone. 503 when the policy is saved but the bucket may still let
+    anyone read the dataset (`storage.public_reads`); GeoService keeps trying to close it.
     """
     try:
         return access.set_policy(dataset_id, body)
     except access.AccessRefused as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except bucket_policy.PublicReadsNotClosed as exc:
+        raise HTTPException(
+            status_code=503, detail=f"The policy is saved, but the bucket may still let anyone read it: {exc}"
+        ) from exc
 
 
 @datasets_router.get("/{dataset_id}/thumbnail.png", response_class=FileResponse)

@@ -3615,12 +3615,15 @@ def _dataset_links(
     links = [DatasetAccessLink(href=f"/datasets/{_segment(dataset_id)}", rel="self", title="Dataset detail")]
     if published is not None and published.format in LOADABLE_RASTER_FORMATS:
         links.append(DatasetAccessLink(href=f"/zarr/{_segment(dataset_id)}", rel="zarr", title="Zarr store"))
-    # Where the catalog writes the collection of every published dataset. It is missing while the
-    # writer has not yet written it, or when the collection could not be described (logged).
+    # Where the catalog writes the collection of every published dataset, in the bucket when anyone
+    # may read it there. It is missing while the writer has not yet written it, or when the
+    # collection could not be described (logged).
     if published is not None and published.format in CATALOGUED_FORMATS:
+        from open_geo_service.stac import bucket_reads
         from open_geo_service.stac.services import collection_path
 
-        href = collection_path(layout.kind_of(published.format), dataset_id)
+        kind = layout.kind_of(published.format)
+        href = bucket_reads.collection_url(kind, dataset_id) or collection_path(kind, dataset_id)
         links.append(DatasetAccessLink(href=href, rel="stac", title="STAC collection"))
     if published is not None and published.format == ArtifactFormat.GEOPARQUET:
         links.append(
