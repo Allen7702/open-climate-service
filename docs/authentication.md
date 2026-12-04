@@ -213,24 +213,45 @@ provider's `operators` list.
 
 ## Apps inside DHIS2
 
-An app running inside DHIS2 can reach Open Geo Service through a DHIS2 route without a second login. A route
-is not the general way into Open Geo Service: it accepts only `GET` and `POST`, times out after at most
-60 seconds and caps transfers at 5 minutes. So synchronous sync, large `POST /result` requests,
-most of openEO and data delivery cannot be assumed to work through it.
+An app running inside DHIS2 can reach Open Geo Service through a
+[DHIS2 route](https://docs.dhis2.org/en/develop/using-the-api/dhis-core-version-master/route.html)
+(`/api/routes/{id}/run/**`) without a second login. The call stays on the DHIS2 origin, so it
+needs no CORS setup, and Open Geo Service can stay on an internal network.
 
-Route support will be built when the first DHIS2 app names the operations it needs, and scoped to
-those operations. Until then, a deployment that only DHIS2 calls can keep Open Geo Service on the internal
-network, as CHAP does.
+A route is not the general way into Open Geo Service:
+
+- **Methods.** From 2.41, `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `HEAD`; 2.40 only `GET`
+  and `POST`.
+- **Timeouts.** A call fails when the upstream sends nothing for 5 seconds, or at most 60 with the
+  route's `responseTimeoutSeconds` (from 2.40.10 and 2.41.6). The limit applies to every pause in
+  the response, the body included, and a transfer is capped at 5 minutes. Synchronous sync, large
+  `POST /result` requests, most of openEO and data delivery cannot be assumed to work through it.
+- **Range requests.** `Range`, `Content-Range`, `Accept-Ranges` and `Content-Length` pass through
+  from 2.42.8, 2.43.4 and 2.44.0. Earlier patches on those branches, and all of 2.41 and 2.40,
+  return the whole file with status 200 and no size, which the Zarr, PMTiles, GeoParquet and
+  Icechunk readers in the map clients cannot use.
+- **Query strings.** Versions before 2.41.12, 2.42.8, 2.43.4 and 2.44.0 decode the query string
+  before forwarding it, so an encoded `+`, `&` or `#` in a value changes the request.
+- **Cost.** Each call holds a DHIS2 request thread until Open Geo Service answers, and writes an
+  audit entry in DHIS2. A map view reads tens to hundreds of tiles or chunks.
+
+So tiles and chunks are read directly from Open Geo Service unless a deployment runs a version
+with the range fix and has measured the load. Route support will be built when the first DHIS2
+app names the operations it needs, and scoped to those operations. Until then, a deployment that
+only DHIS2 calls can keep Open Geo Service on the internal network, as CHAP does.
 
 When it is built:
 
 - The route adds a secret header through its `api-headers` authentication, and a custom DHIS2
   authority controls who may run it.
 - The secret identifies the principal `route:<id>`, whose tier is set in Open Geo Service.
-- Open Geo Service reads the `X-Forwarded-User` header that DHIS2 adds only after the secret matches, and
-  records it as the acting person for audit. On its own the header is trivially forged and is
-  ignored.
+- DHIS2 sets `X-Forwarded-User` to the signed-in user and drops one sent by the client. Open Geo
+  Service records it as the acting person for audit, but only after the secret matches: on its
+  own the header is trivially forged and is ignored.
 - Records created through a route belong to `route:<id>`, never to the forwarded username.
+- Links in STAC documents and dataset responses must lead back through the route. They are
+  absolute URLs today, and DHIS2 sends no `X-Forwarded-Prefix`, so either Open Geo Service emits
+  links relative to the request path or the app rewrites the base URL.
 
 ## Ownership and audit
 
@@ -336,6 +357,6 @@ Each step ships on its own and is useful alone; no later step redoes an earlier 
 - Whether a provider's role or authority claims should grant the operator tier too, once a
   deployment's provider carries them.
 - Which DHIS2 versions the target countries run.
-- For routes: whether DHIS2 replaces an `X-Forwarded-User` header the client sent, and which
-  request headers, such as `Range`, reach Open Geo Service.
+- Whether a DHIS2 app should read tiles and chunks through a route once it runs a version with
+  the range fix, or keep reading them directly.
 - Whether any kind of deployment should gate reads by default.
