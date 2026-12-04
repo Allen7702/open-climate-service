@@ -8,11 +8,16 @@ compute work inside it.
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+
+from open_geo_service import config as api_config
+from open_geo_service import writer_lease
 
 DATABASE_NAME = "state.sqlite3"
 BUSY_TIMEOUT_SECONDS = 5.0
@@ -85,6 +90,47 @@ def connect(path: Path) -> sqlite3.Connection:
     return connection
 
 
+_local = threading.local()
+
+
+def connection() -> sqlite3.Connection:
+    """This thread's connection to the configured instance's database, opened on first use.
+
+    Read-write in the writer, read-only on a read-only server (`read_only: true`). The writer sets
+    the database up at its start (`migrate.prepare`); until then this raises
+    :class:`StateDatabaseUnavailable` rather than create an empty one.
+    """
+    path = database_path(api_config.get_data_root())
+    key = (path, api_config.is_read_only())
+    opened: tuple[tuple[Path, bool], sqlite3.Connection] | None = getattr(_local, "opened", None)
+    if opened is not None and opened[0] == key:
+        return opened[1]
+    if opened is not None:
+        opened[1].close()  # the configured instance changed, as between tests
+        _local.opened = None
+    if key[1]:
+        connection = connect_read_only(path)
+    else:
+        if not path.exists():
+            raise StateDatabaseUnavailable(f"{path} is not set up yet: the writer sets it up at its start")
+        connection = connect(path)
+        if (version := schema_version(connection)) != SCHEMA_VERSION:
+            connection.close()
+            raise StateDatabaseUnavailable(f"{path} is at schema version {version}, not {SCHEMA_VERSION}")
+    _local.opened = (key, connection)
+    return connection
+
+
+def _forget_after_fork() -> None:
+    """Start a forked child with no connections: a SQLite connection must not cross a fork."""
+    global _local
+    _local = threading.local()
+
+
+if hasattr(os, "register_at_fork"):  # not on Windows, which has no fork
+    os.register_at_fork(after_in_child=_forget_after_fork)
+
+
 def connect_read_only(path: Path) -> sqlite3.Connection:
     """A read-only connection for this thread, for a server that does not write.
 
@@ -124,6 +170,20 @@ def write_transaction(connection: sqlite3.Connection) -> Generator[sqlite3.Conne
         connection.execute("ROLLBACK")
         raise
     connection.execute("COMMIT")
+
+
+@contextmanager
+def store_write() -> Generator[sqlite3.Connection]:
+    """One store write on this thread's connection, committed only while this process holds the writer lease.
+
+    The lease is checked before waiting for SQLite's write lock and again just before the commit,
+    as the JSON stores check it before and after their lock, so a writer that has stopped
+    holding it commits nothing.
+    """
+    writer_lease.ensure_held()
+    with write_transaction(connection()) as opened:
+        yield opened
+        writer_lease.ensure_held()
 
 
 def schema_version(connection: sqlite3.Connection) -> int:

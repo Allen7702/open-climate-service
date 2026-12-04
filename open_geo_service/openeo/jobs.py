@@ -61,6 +61,7 @@ from open_geo_service.openeo.schemas import (
     OpenEOLogEntry,
     OpenEOLogLevel,
 )
+from open_geo_service.openeo.store_sqlite import serialize as _serialize
 from open_geo_service.shared import layout
 from open_geo_service.shared.branches import WRITE_BRANCH
 from open_geo_service.shared.cancellation import (
@@ -198,26 +199,6 @@ def store_delete_job(job_id: str) -> bool:
         return False
 
     return _mutate_store(_mutation)
-
-
-def _serialize(record: OpenEOJobRecord) -> dict[str, object]:
-    # model_dump() respects Field(exclude=True) on error_message and cancel_requested,
-    # which is correct for HTTP responses but wrong for disk persistence.
-    # Explicitly re-add those fields so they survive a server restart.
-    data: dict[str, object] = record.model_dump(mode="json", exclude_none=False)
-    data["error_message"] = record.error_message
-    data["cancel_requested"] = record.cancel_requested
-    data["owner"] = record.owner
-    data["trigger_id"] = record.trigger_id
-    data["source_event_id"] = record.source_event_id
-    data["attempt"] = record.attempt
-    data["max_attempts"] = record.max_attempts
-    data["retry_at"] = record.retry_at.isoformat() if record.retry_at is not None else None
-    data["publishing"] = record.publishing
-    data["publication"] = record.publication.model_dump(mode="json") if record.publication is not None else None
-    data["events"] = [event.model_dump(mode="json", by_alias=True) for event in record.events]
-    data["inputs"] = record.inputs
-    return data
 
 
 # ---------------------------------------------------------------------------
