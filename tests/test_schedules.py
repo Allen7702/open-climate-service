@@ -459,7 +459,7 @@ def test_api_refuses_what_the_clock_could_not_run(client: TestClient, monkeypatc
     unknown = client.post("/schedules/sync", json={"dataset_id": "nope", "cron": "0 6 * * *"})
     assert unknown.status_code == 422 and "no registered data source" in unknown.text
     bad_cron = client.post("/schedules/sync", json={"dataset_id": "era5", "cron": "every day"})
-    assert bad_cron.status_code == 422 and "cron" in bad_cron.text
+    assert bad_cron.status_code == 422 and bad_cron.json()["detail"].startswith("invalid five-field cron expression")
 
     assert client.put("/schedules/sync/chirps", json={"cron": "0 6 * * *"}).status_code == 404
     assert client.delete("/schedules/sync/chirps").status_code == 404
@@ -592,6 +592,13 @@ def test_a_refused_save_shows_the_dataset_page_with_the_reason_and_the_draft(dat
         "/schedules/sync", data={"dataset_id": "era5", "cron": "every day", "return_to": "dataset"}
     )
     assert refused.status_code == 422 and "cron" in refused.text and 'value="every day"' in refused.text
+    # A rule on the whole schedule has no field to name; a problem with one field names it.
+    assert ">invalid five-field cron expression" in refused.text and "Value error" not in refused.text
+    many = dataset_pages.post(
+        "/schedules/sync",
+        data={"dataset_id": "era5", "cron": "0 6 * * *", "max_attempts": "many", "return_to": "dataset"},
+    )
+    assert many.status_code == 422 and "max_attempts: Input should be a valid integer" in many.text
     assert 'id="schedule"' in refused.text and store.get_schedule("era5") is None
     assert 'data-initial-tab="schedule"' in refused.text
 

@@ -156,6 +156,12 @@ def _refuse(request: Request, dataset_id: str, status_code: int, message: str, d
     return HTMLResponse(page, status_code=status_code)
 
 
+def _problem(loc: tuple[int | str, ...], msg: str) -> str:
+    """One validation problem, named by its field; a rule on the whole schedule has no field."""
+    msg = msg.removeprefix("Value error, ")
+    return f"{'.'.join(str(part) for part in loc)}: {msg}" if loc else msg
+
+
 def _parse(request: Request, dataset_id: str, body: dict[str, Any]) -> StoredSchedule | Response:
     if "_ui_error" in body:
         return _refuse(request, dataset_id, 422, str(body["_ui_error"]), body)
@@ -165,7 +171,7 @@ def _parse(request: Request, dataset_id: str, body: dict[str, Any]) -> StoredSch
             values = {key: value for key, value in body.items() if not key.startswith("_ui_")}
         return StoredSchedule.model_validate(values)
     except ValidationError as exc:
-        message = "; ".join(f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors())
+        message = "; ".join(_problem(error["loc"], error["msg"]) for error in exc.errors())
         return _refuse(request, dataset_id, 422, message, body)
 
 
