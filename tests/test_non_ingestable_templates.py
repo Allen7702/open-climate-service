@@ -22,6 +22,8 @@ from fastapi.testclient import TestClient
 from open_geo_service.data_registry.recipes import producing_workflow
 from open_geo_service.data_registry.services import datasets as registry
 from open_geo_service.ingestions import services as ingestion_services
+from open_geo_service.jobs.models import JobRecord, JobStatus
+from open_geo_service.shared.time import utc_now
 
 
 def _template(**overrides: Any) -> dict[str, Any]:
@@ -94,12 +96,14 @@ def test_the_async_ingest_refuses_before_it_enqueues(client: TestClient, monkeyp
     monkeypatch.setattr(
         extent_services, "get_extent_or_404", lambda: {"bbox": [-13.5, 6.9, -10.1, 10.0], "country_code": "SLE"}
     )
-    submitted: list[object] = []
-    monkeypatch.setattr(
-        job_service.JobService,
-        "submit_callable_job",
-        lambda self, **kw: submitted.append(kw) or (_ for _ in ()).throw(AssertionError("enqueued")),
-    )
+    submitted: list[dict[str, object]] = []
+
+    # Recorded, not run: a real job would fetch from the data source and outlive the test.
+    def submit(self: object, **kw: object) -> JobRecord:
+        submitted.append(kw)
+        return JobRecord(job_id="accepted", process_id="ingestion", status=JobStatus.ACCEPTED, created_at=utc_now())
+
+    monkeypatch.setattr(job_service.JobService, "submit_callable_job", submit)
 
     response = client.post(
         "/ingestions",
@@ -111,22 +115,14 @@ def test_the_async_ingest_refuses_before_it_enqueues(client: TestClient, monkeyp
     assert "cannot be ingested" in response.json()["detail"]
     assert submitted == [], "the job was enqueued before the template was checked"
 
-
-def test_the_async_ingest_still_accepts_an_ingestable_template(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The guard must not close the door on the ordinary case."""
-    from open_geo_service.extents import services as extent_services
-
-    monkeypatch.setattr(
-        extent_services, "get_extent_or_404", lambda: {"bbox": [-13.5, 6.9, -10.1, 10.0], "country_code": "SLE"}
-    )
-    response = client.post(
+    # The guard must not close the door on the ordinary case.
+    accepted = client.post(
         "/ingestions",
-        json={"dataset_id": "chirps3_precipitation_daily"},
+        json={"dataset_id": "chirps3_precipitation_daily", "start": "2024-01-01"},
         headers={"Prefer": "respond-async"},
     )
-    assert response.status_code == 202, response.text
+    assert accepted.status_code == 202, accepted.text
+    assert len(submitted) == 1
 
 
 # -- and asking anyway is a 4xx --------------------------------------------------------------
