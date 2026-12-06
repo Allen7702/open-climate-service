@@ -9,9 +9,14 @@ page from seconds to many minutes.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from open_geo_service import storage
+
+if TYPE_CHECKING:
+    from open_geo_service.ingestions.schemas import ArtifactRecord
 
 logger = logging.getLogger(__name__)
 
@@ -37,3 +42,16 @@ def stored_bytes(path: str | Path) -> int:
         return storage.size(root) or sum(listed.size for listed in storage.scan(root))
     except (OSError, ValueError):
         return 0
+
+
+def newest_per_store(records: Iterable[ArtifactRecord]) -> list[ArtifactRecord]:
+    """The newest record for each store path, which carries that store's current size.
+
+    Successive ingests and syncs of a dataset append to one store, each leaving a record with
+    the size it left behind, so only the newest counts. A record without a path stores nothing.
+    """
+    newest: dict[str, ArtifactRecord] = {}
+    for record in records:
+        if record.path and (record.path not in newest or record.created_at > newest[record.path].created_at):
+            newest[record.path] = record
+    return list(newest.values())

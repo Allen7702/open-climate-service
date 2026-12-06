@@ -71,7 +71,7 @@ MAX_DELIVERY_ATTEMPTS = 5
 # Attempts to decide a dataset update whose run could not be started for a transient reason.
 MAX_EVENT_ATTEMPTS = 5
 # Skipped updates kept on the record for an operator.
-_SKIPPED_KEPT = 50
+SKIPPED_KEPT = 50
 # HTTP statuses that say "not now" rather than "never".
 _RETRYABLE_STATUSES = frozenset({408, 425, 429})
 # How far behind the safe bound the event checkpoint stays: covers the moment between an
@@ -822,10 +822,10 @@ def _skip(pipeline_id: str, event: Any, reason: str, *, decide: bool = True) -> 
             current.events.retries.pop(event.event_id, None)
         if all(item.event_id != entry.event_id for item in current.events.skipped):
             current.events.skipped.insert(0, entry)
-            discarded = current.events.skipped[_SKIPPED_KEPT:]
+            discarded = current.events.skipped[SKIPPED_KEPT:]
             if discarded:
                 # Bounded history, not an audit trail: say how much was dropped, and up to when.
-                del current.events.skipped[_SKIPPED_KEPT:]
+                del current.events.skipped[SKIPPED_KEPT:]
                 current.events.skipped_discarded += len(discarded)
                 newest = max(item.time for item in discarded)
                 if (

@@ -19,6 +19,8 @@ from open_geo_service.jobs.models import JobEvent
 
 # A pipeline id is also the id of the named export its results are saved through.
 _PIPELINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+# Paths under /pipelines that a pipeline at /pipelines/{id} would be hidden behind.
+RESERVED_IDS = frozenset({"workflows", "destinations"})
 
 
 class WorkflowReference(BaseModel):
@@ -99,6 +101,8 @@ class PipelineSpec(PipelineDefinition):
     def _export_safe(cls, value: str) -> str:
         if not _PIPELINE_ID.fullmatch(value):
             raise ValueError("id must start with a letter or digit and carry only letters, digits, '_' or '-'")
+        if value in RESERVED_IDS:
+            raise ValueError(f"id cannot be '{value}': GET /pipelines/{value} lists what a pipeline can use")
         return value
 
 
@@ -169,16 +173,23 @@ class DryRunResult(BaseModel):
         description="True when only the dry run's operational status is shown: the caller may not read every "
         "dataset it loaded, so its values, periods, sample, report and error message are withheld.",
     )
+    passed: bool = Field(
+        default=False,
+        description="Rendered without error and, where the destination validates, accepted with no conflicts. "
+        "Decided from the full result, so a withheld one still says it.",
+    )
 
-    @property
-    def passed(self) -> bool:
-        """Rendered without error and, where the destination validates, accepted with no conflicts."""
-        if self.error is not None:
-            return False
-        if self.rendered_only:
-            return self.values > 0
-        report = self.report or {}
-        return bool(report) and report.get("outcome") == "dry_run" and not report.get("conflicts")
+    @model_validator(mode="after")
+    def _decide(self) -> DryRunResult:
+        # A withheld copy keeps the verdict it was given: the details it is decided from are gone.
+        if not self.withheld:
+            report = self.report or {}
+            self.passed = self.error is None and (
+                self.values > 0
+                if self.rendered_only
+                else bool(report) and report.get("outcome") == "dry_run" and not report.get("conflicts")
+            )
+        return self
 
 
 RunTrigger = Literal["manual", "dataset_update", "retry"]

@@ -197,7 +197,7 @@ def test_the_ingest_form_asks_for_no_dates(client: TestClient, static_sources: s
     page = client.get(f"/data-sources/{dataset_id}?f=html").text
     assert "this dataset has no time axis" in page and 'id="start"' not in page
     started = client.post("/manage/ingest", data={"dataset_id": dataset_id}, headers={"Accept": "text/event-stream"})
-    assert "Start period is required" not in started.text
+    assert "requires a start period" not in started.text
 
 
 def test_an_overwrite_whose_rebuild_fails_keeps_the_stored_data(

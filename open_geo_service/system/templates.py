@@ -16,19 +16,22 @@ import jinja2
 from markupsafe import Markup, escape
 
 from open_geo_service import config as api_config
+from open_geo_service.auth.account import actions_closed as account_actions_closed
 from open_geo_service.auth.middleware import current_viewer
 from open_geo_service.auth.tokens import Principal, Tier, access_settings, authentication_on
 from open_geo_service.data_registry.recipes import producing_workflow
 from open_geo_service.data_registry.services import datasets as registry_datasets
 from open_geo_service.extents.services import get_extent
+from open_geo_service.ingestions.ingest_range import PERIOD_FORMAT_HINTS as _PERIOD_FORMAT_HINTS
+from open_geo_service.ingestions.ingest_range import ingest_defaults as _ingest_defaults
+from open_geo_service.ingestions.ingest_range import period_value as _period_value
 from open_geo_service.ingestions.services import list_datasets
+from open_geo_service.openeo.processes import ORIGIN_FIELD
 from open_geo_service.scheduler.presets import form_values, schedule_description, suggested_frequency
 from open_geo_service.shared.classes import class_colors, classification_from_template
 from open_geo_service.shared.display import DEFAULT_RANGE, display_midpoint, range_spec
-from open_geo_service.shared.time import datetime_to_period_string, has_calendar_periods
+from open_geo_service.shared.licences import licence_label
 from open_geo_service.tables.templates import is_table_template
-
-from .schemas import Link, RootResponse
 
 
 def _template_source(name: str) -> str:
@@ -72,30 +75,6 @@ try:
     app_version = _pkg_version("open-geo-service")
 except PackageNotFoundError:
     app_version = "unknown"
-
-ROOT_RESPONSES: dict[int | str, dict[str, Any]] = {
-    200: {
-        "description": "Landing page (HTML) or navigation document (JSON)",
-        "content": {
-            "text/html": {"schema": {"type": "string"}},
-            "application/json": {"schema": RootResponse.model_json_schema()},
-        },
-    }
-}
-
-
-def root_json(base: str) -> RootResponse:
-    """Build the root navigation document for the JSON representation."""
-    return RootResponse(
-        message="Welcome to Open Geo Service",
-        links=[
-            Link(href=f"{base}/stac/catalog.json", rel="stac", title="STAC Catalog"),
-            Link(href=f"{base}/extent", rel="extent", title="Extent"),
-            Link(href=f"{base}/ingestions", rel="ingestions", title="Ingestions"),
-            Link(href=f"{base}/datasets", rel="datasets", title="Datasets"),
-            Link(href=f"{base}/docs", rel="docs", title="API Docs"),
-        ],
-    )
 
 
 def get_template(name: str) -> jinja2.Template:
@@ -193,16 +172,8 @@ cast(dict[str, Any], _env.globals)["sign_in_note"] = sign_in_note
 
 
 def actions_closed() -> str | None:
-    """Why the viewer cannot use a page's forms: "read-only", "sign-in", or None when it can.
-
-    Every form the pages post goes to an operator route (see `auth/route_table.py`), so the
-    operator tier is what a page checks.
-    """
-    if api_config.is_read_only():
-        return "read-only"
-    if authentication_on() and current_viewer().tier < Tier.OPERATOR:
-        return "sign-in"
-    return None
+    """Why the viewer cannot use a page's forms: "read-only", "sign-in", or None when it can."""
+    return account_actions_closed(current_viewer())
 
 
 def _actions() -> dict[str, bool]:
@@ -256,11 +227,7 @@ def automation_tabs(mount: str, current: str) -> Markup:
 
 def _licence_label(template: dict[str, Any]) -> str | None:
     """The licence as a short label: an SPDX id as written, or a named licence's name."""
-    licence = template.get("license")
-    if isinstance(licence, str):
-        return licence
-    name = licence.get("name") if isinstance(licence, dict) else None
-    return name if isinstance(name, str) else None
+    return licence_label(template.get("license"))
 
 
 def _declared_colormap(display: object) -> str | tuple[str, ...] | None:
@@ -642,25 +609,10 @@ def _series_label(row: dict[str, Any], columns: list[str]) -> str:
 
 
 def _feature_refresh_blocked(collection_id: str, template: dict[str, Any] | None) -> str:
-    """Why a refresh of *collection_id* would be refused, or "" when it would run.
+    """Why a refresh of *collection_id* would be refused, or "" when it would run."""
+    from open_geo_service.features.services import refresh_blocked
 
-    The same order the refresh itself checks in: a provider this instance has, then ownership.
-    Ownership is read from the stored record, not the template, because a refresh may only
-    overwrite a collection the same provider wrote; editing `provider:` does not transfer it.
-    """
-    from open_geo_service.features.services import is_refreshable, registered_collections
-
-    if template is None or not is_refreshable(template):
-        return "no provider on this instance fetches it"
-    current = registered_collections().get(collection_id)
-    if current is None:
-        return ""
-    owner = current.features.provider if current.features is not None else None
-    if owner is None:
-        return "it was not fetched by a provider, so no provider may overwrite it"
-    if owner != template.get("provider"):
-        return f"it was fetched by provider '{owner}', but its data source now names '{template.get('provider')}'"
-    return ""
+    return refresh_blocked(collection_id, template) or ""
 
 
 def render_dataset_page(
@@ -793,80 +745,6 @@ def render_schedule_delete_page(dataset_id: str, mount: str) -> str:
         dataset_id=dataset_id,
         **_actions(),
     )
-
-
-_PERIOD_FORMAT_HINTS = {
-    "hourly": "YYYY-MM-DDTHH",
-    "daily": "YYYY-MM-DD",
-    "dekadal": "YYYY-MM-DD",
-    "weekly": "YYYY-Www",
-    "monthly": "YYYY-MM",
-    "yearly": "YYYY",
-}
-
-
-def _period_value(value: str, period: str) -> str:
-    """A date as the source's own period identifier.
-
-    The field asks for a period, not a date: a monthly source takes `2025-09`, a yearly one
-    `2025`, a weekly one `2025-W38`. Through the shared converter rather than by trimming the
-    string, because a week's identifier is not a prefix of the date it falls in — truncating
-    left `2026-09-17` unchanged and the form then asked for something the source cannot read.
-    """
-    if not value or not period or not has_calendar_periods(period):
-        # A climatology's ids are ordinals, so there is no date to offer. `_ingest_defaults`
-        # leaves the field empty for one; this guard keeps a direct caller from logging a
-        # stack trace for a question that has no answer.
-        return value
-    try:
-        moment = datetime.fromisoformat(value)
-    except ValueError:
-        return value
-    try:
-        return datetime_to_period_string(moment, period)
-    except Exception:
-        _log.exception("Unexpected error formatting %r as a %s period", value, period)
-        return value
-
-
-def _ingest_defaults(template: dict[str, Any], today: date) -> dict[str, Any]:
-    """Prefilled start and end for the ingest form, following the source's direction.
-
-    History defaults to the past year; a forecast leaves
-    both blank, meaning "from now, as far ahead as the source offers"; a span that crosses now
-    runs to the declared end, so the projected years are not cut off at today.
-    """
-    direction = str(template.get("temporal_direction") or "past")
-    period = str(template.get("period_type") or "")
-    if is_table_template(template):
-        # A table template: blank bounds read every period its source has.
-        return {"start": "", "end": "", "start_required": False, "direction": "table"}
-    if registry_datasets.is_timeless(template):
-        # No time axis (CLIM-1448): the dataset is fetched whole, so there is no range to choose.
-        return {"start": "", "end": "", "start_required": False, "direction": "static"}
-    if period and not has_calendar_periods(period):
-        # A climatology covers a reference period fixed by the template — ERA5-Land's normals
-        # carry `period: [1991, 2020]` in their ingestion params — so there is nothing for an
-        # operator to choose, and no date that would mean anything in these fields.
-        return {"start": "", "end": "", "start_required": False, "direction": "ordinal"}
-    # Keep the day, and only give it up where it does not exist: clamping every date to the
-    # 28th moved the default start back by up to three days for most of each month, which a
-    # daily or dekadal source ingests as real extra periods.
-    try:
-        year_ago = today.replace(year=today.year - 1).isoformat()
-    except ValueError:
-        # 29 February, where the previous year has none: the 28th is the nearest real date.
-        year_ago = today.replace(year=today.year - 1, month=2, day=28).isoformat()
-    declared_end = _mapping(_mapping(template.get("extents")).get("temporal")).get("end")
-    if direction == "future":
-        return {"start": "", "end": "", "start_required": False, "direction": direction}
-    end = str(declared_end) if direction == "spanning" and declared_end else today.isoformat()
-    return {
-        "start": _period_value(year_ago, period),
-        "end": _period_value(end, period),
-        "start_required": True,
-        "direction": direction,
-    }
 
 
 def _data_source_page_context(
@@ -1233,32 +1111,16 @@ _PROCESS_ORIGINS = {
 def _load_processes() -> list[dict[str, Any]]:
     """The process catalogue this instance actually loaded, each tagged with where it comes from.
 
-    Grouped by origin rather than openEO `categories`, which most processes do not declare.
-    Origin is decided by which loader registered the callable that won, so an instance plugin
-    overriding an xclim indicator by id counts as OGS, not xclim.
+    Grouped by origin rather than openEO `categories`, which most processes do not declare. The
+    origin is the one `GET /processes` reports (`processes.process_origins`).
     """
     try:
-        from open_geo_service.openeo import earthkit_processes, xclim_processes
-        from open_geo_service.openeo.plugin_processes import load_plugin_processes
         from open_geo_service.openeo.processes import list_openeo_processes
 
         processes = list_openeo_processes()
-        xclim = {id(func) for func in xclim_processes.scan()}
-        earthkit = {id(func) for func in earthkit_processes.scan()}
-        plugins = dict(load_plugin_processes())
     except Exception:
         _log.exception("Unexpected error loading processes")
         return []
-
-    def origin(process_id: str) -> str:
-        func = plugins.get(process_id)
-        if func is None:
-            return "core"
-        if id(func) in xclim:
-            return "xclim"
-        if id(func) in earthkit:
-            return "earthkit"
-        return "geoservice"
 
     order = list(_PROCESS_ORIGINS)
     views = []
@@ -1266,7 +1128,7 @@ def _load_processes() -> list[dict[str, Any]]:
         process_id = str(process.get("id") or "")
         if not process_id:
             continue
-        kind = origin(process_id)
+        kind = str(process.get(ORIGIN_FIELD) or "core")
         views.append(
             {
                 "id": process_id,
@@ -1631,7 +1493,6 @@ def _process_page_context(process: dict[str, Any], origin_label: str, workflows:
 
 def render_process_page(process: dict[str, Any], mount: str, viewer: Principal | None = None) -> str:
     """Render the page for one process: what it does, its parameters and where it is used."""
-    origins = {view["id"]: view["origin_label"] for view in _load_processes()}
     return get_template("process_page.html").render(
         version=app_version,
         mount=mount,
@@ -1639,7 +1500,9 @@ def render_process_page(process: dict[str, Any], mount: str, viewer: Principal |
         logo=LOGO,
         styles=_read_asset("geoservice_ui.css"),
         nav=page_nav(mount, "processes"),
-        **_process_page_context(process, origins.get(process["id"], ""), _load_workflows(viewer)),
+        **_process_page_context(
+            process, _PROCESS_ORIGINS.get(str(process.get(ORIGIN_FIELD)), ""), _load_workflows(viewer)
+        ),
     )
 
 
@@ -1915,17 +1778,12 @@ def _newest_store_records() -> list[Any] | None:
     """
     try:
         from open_geo_service.ingestions.services import list_artifacts
+        from open_geo_service.shared.storage_size import newest_per_store
 
-        newest: dict[str, Any] = {}
-        for artifact in list_artifacts().items:
-            if artifact.path and (
-                artifact.path not in newest or artifact.created_at > newest[artifact.path].created_at
-            ):
-                newest[artifact.path] = artifact
+        return newest_per_store(list_artifacts().items)
     except Exception:
         _log.exception("Unexpected error reading stored data sizes")
         return None
-    return list(newest.values())
 
 
 def _stored_bytes() -> int:
@@ -2398,9 +2256,9 @@ def _settings_items(plugin: Any, settings: dict[str, Any], labels: dict[str, dic
 
 
 def _pipeline_skipped_kept() -> int:
-    from open_geo_service.pipelines.runner import _SKIPPED_KEPT
+    from open_geo_service.pipelines.runner import SKIPPED_KEPT
 
-    return _SKIPPED_KEPT
+    return SKIPPED_KEPT
 
 
 def _iso_day(period: str, *, first: bool) -> str:

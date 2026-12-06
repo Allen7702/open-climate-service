@@ -69,12 +69,15 @@ openEO Web Editor today.
 
 Reads stay public by default. A private deployment gates them with `authentication.require_for_read`:
 every public route then needs the authenticated tier, except the few a client needs to find out
-how to sign in (openEO discovery, `/credentials/*`, the API reference, `/health`, `/me` and
-sign-in itself). `GET /` is both: openEO capabilities stay public, and the landing page, which
+how to sign in (openEO discovery, `/credentials/*`, the API reference, `/health`, `/me`,
+`/account` and sign-in itself). `GET /` is both: openEO capabilities stay public, and the landing page, which
 lists the catalogue, is gated. The table's tiers do not change, so read-only mode, which reads
-them, still serves reads to a token. Responses are marked `Cache-Control: private`, added in front
-of any caching a route sets itself, so a browser still keeps what the route allows and a caching
-proxy in front does not serve one caller's answer to another.
+them, still serves reads to a token.
+
+Responses to a signed-in caller, and every response while reads are gated, are marked
+`Cache-Control: private`, added in front of any caching a route sets itself. A browser still keeps
+what the route allows, and a caching proxy in front does not serve one caller's answer, such as
+their own stored workflows, to another.
 
 Whether reads are gated or not, a signed-out browser asking for a page it cannot open is sent to
 sign in and brought back, rather than shown the JSON refusal a client gets.
@@ -261,7 +264,9 @@ running a stored process graph by id; another principal's records are answered `
 did not exist. A job's result files follow the same rule: they are the owner's, not anyone's
 with the link. Pipeline runs and derived datasets, which no client starts, can run every stored
 process graph. Records from before owners were recorded, or stored while authentication was
-off, have none, and only operators reach them. `GET /me` reports the caller.
+off, have none, and only operators reach them. `GET /me` reports the caller, and `GET /account`
+what the caller may do: their tier, and whether actions are closed to them and why (read-only, or
+not signed in).
 
 Pipeline runs, delivery records and dataset updates are reached only with the operator tier, so
 ownership does not limit them. A run records who started it, as `started_by`: the caller of a run
@@ -317,7 +322,7 @@ The written catalog stays one set of files for every reader, and lists every pub
 A restricted one is marked with the STAC Authentication extension: its `child` link and its
 collection's links and assets carry `auth:refs`, and its README entry says it is restricted. Its
 folder, `catalog/{kind}/{id}/`, is served through the check only. Answers to signed-in
-callers are marked `Cache-Control: private` while any dataset is restricted.
+callers are marked `Cache-Control: private`, as [Tiers and the route table](#tiers-and-the-route-table) says.
 
 A restriction would admit everyone while authentication is off, since every caller then has the
 operator tier. So setting one is refused then, and an instance with restricted datasets refuses to

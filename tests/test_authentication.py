@@ -433,6 +433,21 @@ def test_a_stored_workflow_is_reached_only_by_its_owner_and_operators(people: Pe
 
     assert listed(people.mine) and listed(people.operator)
     assert not listed(people.other) and not listed({})
+    # The pipeline form offers a stored workflow to the same callers.
+    period = {"name": "period", "schema": {"type": "array", "subtype": "temporal-interval"}}
+    ready = {**graph, "parameters": [period]}
+    assert client.put("/process_graphs/mine_ready", json=ready, headers=people.mine).status_code == 200
+
+    def offered(headers: dict[str, str]) -> bool:
+        response = client.get("/pipelines/workflows", headers=headers)
+        return response.status_code == 200 and "mine_ready" in {item["id"] for item in response.json()["items"]}
+
+    assert offered(people.mine) and offered(people.operator)
+    assert not offered(people.other) and not offered({})
+    # An answer for one caller stays out of shared caches, though reads are public.
+    for path in ("/pipelines/workflows", "/process_graphs"):
+        assert "private" in client.get(path, headers=people.mine).headers["cache-control"], path
+    assert client.delete("/process_graphs/mine_ready", headers=people.mine).status_code == 204
     other = people.other
     assert "aggregate_by_features" in {
         item["id"] for item in client.get("/process_graphs", headers=other).json()["processes"]
@@ -541,6 +556,15 @@ def test_web_sign_in_opens_the_forms_its_tier_allows(
     signed_out = client.get("/data-sources", headers=HTML).text
     assert 'href="/sign-in">Sign in</a>' in signed_out and "Sign out" not in signed_out
     assert "Sign in</a> as an operator to" in client.get("/", headers=HTML).text
+    signed_out_account = client.get("/account")
+    assert signed_out_account.headers["cache-control"] == "no-store"
+    assert signed_out_account.json() == {
+        "authentication": True,
+        "signed_in": False,
+        "name": None,
+        "tier": "public",
+        "actions_closed": "sign-in",
+    }
     assert client.post(pause, headers=SAME_ORIGIN).status_code == 401
 
     came_from = client.get("/sign-in", headers={"Referer": "https://testserver/data-sources?q=1"})
@@ -563,10 +587,14 @@ def test_web_sign_in_opens_the_forms_its_tier_allows(
     client_cookie = _session(client, CLIENT_SECRET)
     page = client.get("/", headers={**client_cookie, **HTML}).text
     assert "Sign out" in page and "You are signed in as notebook, who is not an operator" in page
+    account = client.get("/account", headers=client_cookie).json()
+    assert (account["name"], account["tier"], account["actions_closed"]) == ("notebook", "authenticated", "sign-in")
     assert client.post(pause, headers={**client_cookie, **SAME_ORIGIN}).status_code == 403
 
     cookie = _session(client, OPERATOR_SECRET)
     assert "as an operator to" not in client.get("/", headers={**cookie, **HTML}).text
+    account = client.get("/account", headers=cookie).json()
+    assert (account["signed_in"], account["tier"], account["actions_closed"]) == (True, "operator", None)
     assert client.post(pause, headers={**cookie, **SAME_ORIGIN}).status_code not in (401, 403)
     assert client.post(pause, headers={**cookie, "Sec-Fetch-Site": "same-origin"}).status_code not in (401, 403)
     # A write from another site, the same host on another scheme, or with no sign of where it

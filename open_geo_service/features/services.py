@@ -303,6 +303,40 @@ def is_refreshable(template: Mapping[str, Any], providers: Mapping[str, Any] | N
     return provider in known
 
 
+def refresh_blocked(
+    collection_id: str, template: Mapping[str, Any] | None, providers: Mapping[str, Any] | None = None
+) -> str | None:
+    """Why a refresh of *collection_id* from *template* would be refused, or None when it would run.
+
+    The same order the refresh itself checks in: a provider this instance has, then ownership.
+    A raster template with the same id takes the id, so the vector one is not refreshed.
+    """
+    from open_geo_service.data_registry.services import datasets as raster_templates
+
+    if template is None or not is_refreshable(template, providers) or raster_templates.get_dataset(collection_id):
+        return "no provider on this instance fetches it"
+    return ownership_problem(collection_id, str(template.get("provider")))
+
+
+def ownership_problem(collection_id: str, provider: str) -> str | None:
+    """Why *provider* may not overwrite the stored collection, or None when it may.
+
+    Nothing stored yet is always allowed. Once a record exists, only the provider named on it
+    (`FeatureDetail.provider`) may overwrite it, and a record naming none refuses every provider:
+    ownership is read from what wrote the stored record, so editing `provider:` in a template
+    does not transfer it.
+    """
+    current = registered_collections().get(collection_id)
+    if current is None:
+        return None
+    owner = current.features.provider if current.features is not None else None
+    if owner is None:
+        return "it was not fetched by a provider, so no provider may overwrite it"
+    if owner != provider:
+        return f"it was fetched by provider '{owner}', so provider '{provider}' may not overwrite it"
+    return None
+
+
 def _raster_template_ids() -> set[str]:
     from open_geo_service.data_registry.services import datasets as raster_templates
 
@@ -440,7 +474,8 @@ def _refresh_feature_collection_from_provider(
         )
     dataset_id = _validated_collection_id(template)
     with store.collection_lock(dataset_id):
-        _require_provider_ownership(dataset_id, requested_provider=provider_name)
+        if problem := ownership_problem(dataset_id, provider_name):
+            raise ValueError(f"Feature collection '{dataset_id}' cannot be refreshed: {problem}.")
         raw_params = template.get("params")
         params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
         features, version = _unpack_provider_result(provider(**params), provider_name=provider_name)
@@ -455,31 +490,6 @@ def _refresh_feature_collection_from_provider(
             publish=publish,
             # The same boundaries again are the same version: a new one would rerun pipelines for nothing.
             on_new_version=on_new_version or (lambda _written: None),
-        )
-
-
-def _require_provider_ownership(dataset_id: str, *, requested_provider: str) -> None:
-    """Refuse a provider run that would overwrite a collection it does not own.
-
-    No record at all is the one case that is always allowed: nothing exists yet for a provider
-    to be conflicting with. Once a record exists, only the provider already named on it — read
-    from `FeatureDetail.provider`, never inferred from the current template — may refresh it;
-    `None` there means no provider owns it (a hand-registered file, or one from some other
-    origin) and refuses every provider equally.
-    """
-    current = registered_collections().get(dataset_id)
-    if current is None:
-        return
-    owner = current.features.provider if current.features is not None else None
-    if owner is None:
-        raise ValueError(
-            f"Feature collection '{dataset_id}' is not provider-owned and cannot be overwritten "
-            f"by provider '{requested_provider}'."
-        )
-    if owner != requested_provider:
-        raise ValueError(
-            f"Feature collection '{dataset_id}' is owned by provider '{owner}'; provider "
-            f"'{requested_provider}' cannot overwrite it."
         )
 
 
@@ -541,7 +551,10 @@ def get_feature_collection_or_404(collection_id: str) -> FeatureCollectionRecord
     record = registered_collections().get(collection_id)
     if record is None:
         raise HTTPException(status_code=404, detail=f"Feature collection '{collection_id}' not found")
-    return _build_record(collection_id, record, feature_templates.get_feature_template(record.dataset_id) or {})
+    template = feature_templates.get_feature_template(record.dataset_id)
+    return _build_record(collection_id, record, template or {}).model_copy(
+        update={"refresh_blocked": refresh_blocked(collection_id, template)}
+    )
 
 
 def _templates_by_id() -> dict[str, dict[str, Any]]:

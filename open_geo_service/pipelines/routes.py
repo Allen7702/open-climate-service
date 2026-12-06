@@ -11,12 +11,22 @@ from typing import Any, Literal, TypeVar
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from open_geo_service import config as api_config
 from open_geo_service.auth.middleware import principal_of
 from open_geo_service.pipelines import forms, runner, service, store, views
+from open_geo_service.pipelines.form_options import (
+    LookupChoice,
+    LookupChoices,
+    LookupRequest,
+    PipelineDestinations,
+    PipelineWorkflows,
+    form_selection,
+    pipeline_destinations,
+    pipeline_workflows,
+)
 from open_geo_service.pipelines.schemas import (
     DryRunResult,
     PipelineChange,
@@ -31,14 +41,13 @@ from open_geo_service.pipelines.schemas import (
     RunRequest,
     ValidationResult,
 )
-from open_geo_service.shared.api_errors import body_error, error_responses
+from open_geo_service.shared.api_errors import ErrorDetail, body_error, error_responses
 from open_geo_service.shared.negotiation import wants_json
 from open_geo_service.shared.time import utc_now
 from open_geo_service.shared.urls import mount_prefix
 
 router = APIRouter()
 
-_DEFAULT_WORKFLOW = "aggregate_by_features"
 _HTML = {"text/html": {"schema": {"type": "string"}}}
 
 # Runs answer JSON clients with the run and the page with a redirect; OpenAPI shows the JSON.
@@ -104,36 +113,17 @@ def _failures(validation: ValidationResult) -> str:
     return "; ".join(f"{check.id}: {check.message}" for check in validation.checks if check.status == "fail")
 
 
-def _form_selection(choices: dict[str, Any], workflow_id: str | None, plugin_id: str | None) -> dict[str, Any]:
-    """The workflow and destination the form is for, with the fields each one asks for."""
-    workflows = {item["id"]: item for item in choices.get("workflows", [])}
-    destinations = {item["id"]: item for item in choices.get("destinations", [])}
-    workflow = (
-        workflows.get(workflow_id or "") or workflows.get(_DEFAULT_WORKFLOW) or next(iter(workflows.values()), None)
-    )
-    destination = destinations.get(plugin_id or "") or next(iter(destinations.values()), None)
-    settings_form = (
-        forms.settings_form(destination["schema"], destination.get("settings_form"), plugin_id=destination["id"])
-        if destination
-        else None
-    )
-    return {
-        "workflow": workflow,
-        "destination": destination,
-        "parameter_fields": forms.parameter_fields(workflow["parameters"]) if workflow else [],
-        "settings_fields": [
-            field for section in (settings_form or {}).get("sections", []) for field in section["fields"]
-        ],
-        "settings_form": settings_form,
-    }
+def _body_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """OpenAPI for a body the route reads itself, so page forms can post to the same route."""
+    return {"requestBody": {"required": True, "content": {"application/json": {"schema": model.model_json_schema()}}}}
 
 
 async def _form_body(request: Request) -> tuple[dict[str, Any], int | None]:
     """The page's form turned into the pipeline shape, with the revision it edits."""
     form = await request.form()
     field = {key: str(value) for key, value in form.items() if isinstance(value, str)}
-    choices = service.choices()
-    selection = _form_selection(choices, field.get("workflow"), field.get("destination"))
+    choices = service.choices(principal_of(request), inputs=False)
+    selection = form_selection(choices, field.get("workflow"), field.get("destination"))
     workflow_id = field.get("workflow") or (selection["workflow"] or {}).get("id", "")
     try:
         arguments = forms.read_arguments(field, selection["parameter_fields"])
@@ -167,7 +157,7 @@ def _render_page(
 ) -> HTMLResponse:
     from open_geo_service.system.templates import render_pipelines_page
 
-    choices = service.choices() if tab == "create" else {}
+    choices = service.choices(principal_of(request)) if tab == "create" else {}
     draft = draft or {}
     params = request.query_params
     workflow_id = params.get("workflow") or (draft.get("workflow") or {}).get("id")
@@ -189,7 +179,7 @@ def _render_page(
             draft=draft,
             editing=editing,
             revision=revision,
-            selection=_form_selection(choices, workflow_id, plugin_id) if tab == "create" else {},
+            selection=form_selection(choices, workflow_id, plugin_id) if tab == "create" else {},
             labels=labels,
         ),
         status_code=status_code or (400 if error else 200),
@@ -231,28 +221,68 @@ def pipelines(request: Request) -> Response:
     return _render_page(request, "list")
 
 
-@router.post("/lookups/{plugin_id}/{lookup}", include_in_schema=False)
-async def lookup_options(request: Request, plugin_id: str, lookup: str) -> JSONResponse:
-    """The choices a destination offers for one of its lookup fields, for the pipeline form as it types.
+@router.get("/workflows", response_model=PipelineWorkflows)
+def workflows_for_pipelines(request: Request) -> PipelineWorkflows:
+    """The workflows a pipeline can run, each parameter described as a field.
 
-    Takes the form as it stands plus ``q``, so the search follows the connection and the other
-    settings chosen so far; the plugin reads from them what it needs. ``field`` names the asking
-    input, so a column of a row gets that row's values too.
+    A stored workflow is listed only to its owner and operators, as `GET /process_graphs` lists it.
+
+    The datasets a `dataset` field takes are the published ones of its `item_type` in
+    `GET /datasets`, and a `features` field takes a collection from `GET /features`.
+    """
+    return pipeline_workflows(principal_of(request))
+
+
+@router.get("/destinations", response_model=PipelineDestinations)
+def destinations_for_pipelines() -> PipelineDestinations:
+    """The destinations a pipeline can deliver to, each with its settings form.
+
+    Reading it never contacts a destination; a `lookup` field is searched with
+    POST /pipelines/lookups.
+    """
+    return pipeline_destinations()
+
+
+@router.post(
+    "/lookups/{plugin_id}/{lookup}",
+    response_model=LookupChoices,
+    openapi_extra=_body_schema(LookupRequest),
+    responses={
+        **error_responses(400, 403, 404),
+        502: {"model": ErrorDetail, "description": "The destination could not be searched; the detail says why."},
+    },
+)
+async def lookup_options(request: Request, plugin_id: str, lookup: str) -> LookupChoices:
+    """The choices a destination offers for one of its lookup fields, searched as the form is filled in.
+
+    Takes the settings entered so far with ``q``, so the search follows the connection and the
+    other settings chosen; the plugin reads from them what it needs. For a column of a list of
+    rows, ``row`` holds that row's values. The server-rendered form posts its fields form-encoded
+    instead, with ``field`` naming the asking input.
     """
     _require_writable()
     plugin = service.destination_plugins().get(plugin_id)
     if plugin is None:
         raise HTTPException(status_code=404, detail=f"'{plugin_id}' is not a pipeline destination plugin")
-    form = await request.form()
-    field = {key: str(value) for key, value in form.items() if isinstance(value, str)}
-    query = field.pop("q", "")
-    asking = field.pop("field", "")
-    fields = service.settings_fields(plugin)
-    try:
-        settings = forms.read_settings(field, fields)
-        row = forms.read_row(field, fields, asking)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if _json_request(request):
+        try:
+            body = LookupRequest.model_validate(await request.json())
+        except ValidationError as exc:
+            raise body_error(exc) from exc
+        except ValueError as exc:  # not JSON
+            raise HTTPException(status_code=400, detail=f"The body is not JSON: {exc}") from exc
+        query, settings, row = body.q, body.settings, body.row
+    else:
+        form = await request.form()
+        field = {key: str(value) for key, value in form.items() if isinstance(value, str)}
+        query = field.pop("q", "")
+        asking = field.pop("field", "")
+        fields = service.settings_fields(plugin)
+        try:
+            settings = forms.read_settings(field, fields)
+            row = forms.read_row(field, fields, asking)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     search = partial(plugin.lookup_options, lookup, settings, query)
     # A plugin written before rows were passed takes three arguments; it is searched without the row.
     if row is not None and "row" in inspect.signature(plugin.lookup_options).parameters:
@@ -265,7 +295,7 @@ async def lookup_options(request: Request, plugin_id: str, lookup: str) -> JSONR
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # the destination, its connection, or its token
         raise HTTPException(status_code=502, detail=f"the destination could not be searched: {exc}") from exc
-    return JSONResponse({"options": [asdict(option) for option in options]})
+    return LookupChoices(options=[LookupChoice(**asdict(option)) for option in options])
 
 
 @router.get("/new", response_class=HTMLResponse, include_in_schema=False)
@@ -449,7 +479,14 @@ async def delete_pipeline_form(request: Request, pipeline_id: str) -> Response:
     return RedirectResponse(f"{mount_prefix(request)}/pipelines", status_code=303)
 
 
-@router.post("/{pipeline_id}/validate", response_class=Response)
+@router.post(
+    "/{pipeline_id}/validate",
+    response_class=Response,
+    responses={
+        200: {"model": ValidationResult, "description": "The checks, as kept."},
+        **error_responses(403, 404, 409),
+    },
+)
 async def validate_pipeline(request: Request, pipeline_id: str) -> Response:
     """Re-check every binding the pipeline relies on, in OGS and at its destination, and keep the result."""
     _require_writable()
@@ -485,11 +522,6 @@ async def _interval(request: Request, model: type[_Body]) -> _Body:
     except ValidationError as exc:
         message = "; ".join(f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors())
         raise HTTPException(status_code=400, detail=message) from exc
-
-
-def _body_schema(model: type[RunInterval]) -> dict[str, Any]:
-    """OpenAPI for a body the route reads itself, so page forms can post to the same route."""
-    return {"requestBody": {"required": True, "content": {"application/json": {"schema": model.model_json_schema()}}}}
 
 
 @router.post(
@@ -652,7 +684,11 @@ def acknowledge_pipeline_delivery(request: Request, pipeline_id: str, run_id: st
     return _changed(request, pipeline_id, run)
 
 
-@router.post("/{pipeline_id}/mode/{mode}", response_class=Response)
+@router.post(
+    "/{pipeline_id}/mode/{mode}",
+    response_class=Response,
+    responses={200: {"model": PipelineView, "description": "Switched."}, **error_responses(403, 404, 409)},
+)
 def set_delivery_mode(request: Request, pipeline_id: str, mode: Literal["dry_run", "live", "paused"]) -> Response:
     """Switch delivery between dry run, live and paused.
 

@@ -204,8 +204,9 @@ def test_preflight_for_a_blocked_route_still_succeeds(ro_client: TestClient) -> 
     assert response.headers.get("access-control-allow-origin") == "*"
 
 
-def test_info_advertises_read_only(ro_client: TestClient) -> None:
+def test_info_and_account_advertise_read_only(ro_client: TestClient) -> None:
     assert ro_client.get("/info").json()["read_only"] is True
+    assert ro_client.get("/account").json()["actions_closed"] == "read-only"
 
 
 def test_landing_page_hides_the_manage_link(ro_client: TestClient) -> None:
@@ -268,6 +269,15 @@ def test_writable_capabilities_keep_the_write_endpoints(client: TestClient) -> N
 
 def test_info_reports_writable_by_default(client: TestClient) -> None:
     assert client.get("/info").json()["read_only"] is False
+
+
+def test_the_api_document_marks_what_read_only_closes(client: TestClient) -> None:
+    """Marked on a writable instance too, so the API page can say what read-only would refuse."""
+    paths = client.get("/openapi.json").json()["paths"]
+    assert paths["/ingestions"]["post"]["x-closed-when-read-only"] is True
+    assert paths["/jobs/{job_id}"]["get"]["x-closed-when-read-only"] is True
+    assert "x-closed-when-read-only" not in paths["/result"]["post"]
+    assert "x-closed-when-read-only" not in paths["/datasets"]["get"]
 
 
 # --- config parsing -------------------------------------------------------------------

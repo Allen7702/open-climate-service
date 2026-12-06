@@ -291,21 +291,6 @@ def test_processes_are_tagged_with_their_origin() -> None:
     assert origins[0] == "geoservice" and origins[-1] == "core"
 
 
-def test_a_plugin_overriding_an_indicator_counts_as_ogs(monkeypatch: pytest.MonkeyPatch) -> None:
-    from open_geo_service.openeo import earthkit_processes, plugin_processes, processes, xclim_processes
-
-    def indicator() -> None: ...
-
-    def override() -> None: ...
-
-    monkeypatch.setattr(processes, "list_openeo_processes", lambda: [{"id": "tg_mean"}, {"id": "abs"}])
-    monkeypatch.setattr(xclim_processes, "scan", lambda: [indicator])
-    monkeypatch.setattr(earthkit_processes, "scan", lambda: [])
-    monkeypatch.setattr(plugin_processes, "load_plugin_processes", lambda: [("tg_mean", override)])
-
-    assert {p["id"]: p["origin"] for p in landing._load_processes()} == {"tg_mean": "geoservice", "abs": "core"}
-
-
 # --- the extent globe ---------------------------------------------------------------------
 
 # --- the extent globe --------------------------------------------------------------------

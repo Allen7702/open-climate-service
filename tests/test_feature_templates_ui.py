@@ -90,6 +90,7 @@ def test_a_feature_template_is_fetchable_by_id_and_reports_whether_it_was_fetche
     before = client.get("/data-sources/demo_regions")
     assert before.status_code == 200
     assert before.json()["itemType"] == "feature" and before.json()["has_data"] is False
+    assert before.json()["license"]["obligations"] == ["attribution", "share-alike"]
 
     client.post("/features/demo_regions/refresh")
 

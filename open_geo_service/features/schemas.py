@@ -61,6 +61,14 @@ class FeatureCollectionRecord(BaseModel):
     )
     extent: ArtifactCoverage = Field(description="Spatial extent of the stored collection.")
     last_updated: datetime = Field(description="When this collection was last written.")
+    refresh_blocked: str | None = Field(
+        default=None,
+        description=(
+            "Why `POST /features/{id}/refresh` would be refused, such as 'no provider on this instance "
+            "fetches it'; None when a refresh would run. Only `GET /features/{id}` answers it: the "
+            "listing leaves it None rather than check every collection's provider."
+        ),
+    )
 
 
 class FeatureCollectionListResponse(BaseModel):

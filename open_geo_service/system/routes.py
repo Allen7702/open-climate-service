@@ -14,13 +14,12 @@ from starlette.responses import RedirectResponse, StreamingResponse
 
 from open_geo_service import config as api_config
 from open_geo_service.auth.middleware import principal_of
+from open_geo_service.openeo.schemas import OpenEOCapabilities
 from open_geo_service.shared.negotiation import wants_json
-from open_geo_service.shared.time import has_calendar_periods
 from open_geo_service.shared.urls import absolute_base, mount_prefix
 
 from .schemas import AppInfo, HealthStatus, Status
 from .templates import (
-    ROOT_RESPONSES,
     app_version,
     render_api_page,
     render_landing,
@@ -40,7 +39,17 @@ async def _sse_events(queue: asyncio.Queue[dict[str, Any] | None]) -> AsyncItera
         yield f"data: {json.dumps(item)}\n\n"
 
 
-@router.get("/", response_class=Response, responses=ROOT_RESPONSES)
+@router.get(
+    "/",
+    response_class=Response,
+    responses={
+        200: {
+            "model": OpenEOCapabilities,
+            "description": "openEO capabilities (JSON) or the landing page (HTML)",
+            "content": {"text/html": {"schema": {"type": "string"}}},
+        }
+    },
+)
 def read_index(request: Request) -> Response:
     """Return openEO capabilities (JSON) or the landing page (HTML)."""
     if wants_json(request):
@@ -136,11 +145,10 @@ async def manage_ingest(request: Request) -> Response:
     """Ingest a data source from its page's form, streaming progress via SSE."""
     from fastapi import HTTPException
 
-    from open_geo_service.data_registry.services import datasets as registry_datasets
     from open_geo_service.extents.services import get_extent_or_404
+    from open_geo_service.ingestions.ingest_range import ensure_start_given
     from open_geo_service.ingestions.processes import ingest_dataset, record_inline_update
     from open_geo_service.ingestions.services import ensure_ingestable, get_ingestable_template
-    from open_geo_service.tables.templates import is_table_template
 
     try:
         form = await request.form()
@@ -160,19 +168,8 @@ async def manage_ingest(request: Request) -> Response:
         # refusal it is. A workflow output or a plugin that cannot be loaded has nothing to
         # fetch from...
         ensure_ingestable(template)
-        # ...and only a forecast may leave the start blank.
-        # A climatology has no start to give: its ids are ordinals and its reference period is
-        # fixed by the template, so the form offers no date and the refusal must not demand one.
-        # A static dataset without a time axis (CLIM-1448) has no periods at all.
-        # A table may leave it blank too: its source is read from the first period it has.
-        dated = (
-            not registry_datasets.is_timeless(template)
-            and has_calendar_periods(template.get("period_type"))
-            and not is_table_template(template)
-        )
-        future = registry_datasets.is_future_facing(template)
-        if start is None and dated and not future:
-            return _refusal(400, f"Start period is required for '{dataset_id}': its periods are not in the future")
+        # ...and only some may leave the start blank, as `POST /ingestions` decides too.
+        ensure_start_given(template, start)
 
         get_extent_or_404()
     except HTTPException as exc:

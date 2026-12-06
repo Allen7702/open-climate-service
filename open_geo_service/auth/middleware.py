@@ -32,7 +32,6 @@ from open_geo_service.auth.tokens import (
     authenticate,
     authentication_on,
 )
-from open_geo_service.ingestions import access
 from open_geo_service.shared.negotiation import prefers_html, wants_json
 from open_geo_service.shared.urls import BASE_URL_ENV, mount_prefix, strip_mount
 
@@ -160,8 +159,9 @@ class AccessMiddleware:
                     message = f"{method} {path} needs the {tier} tier, which {principal.id} does not have."
                     await _refuse(403, "authentication", "PermissionsInsufficient", message)(scope, receive, send)
                 return
-            if require_for_read or (principal is not ANONYMOUS and access.any_restricted()):
-                # Each answer is for one caller now, so a shared cache in front must not keep it.
+            if require_for_read or principal is not ANONYMOUS:
+                # The answer can be for this caller alone (their stored workflows and jobs, the
+                # datasets they may read), so a shared cache in front must not keep it.
                 send = _private(send)
         scope.setdefault("state", {})["principal"] = principal
         reset = _viewer.set(principal)

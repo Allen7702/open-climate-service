@@ -53,7 +53,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache, lru_cache
-from typing import Any
+from typing import Any, TypedDict
 
 logger = logging.getLogger(__name__)
 
@@ -498,3 +498,28 @@ def declared_providers(source_dataset: Mapping[str, Any]) -> list[dict[str, Any]
                 provider["roles"] = cleaned
         providers.append(provider)
     return providers
+
+
+def licence_label(declared: Any) -> str | None:
+    """A template's licence as a short label: an SPDX id as written, or a named licence's name."""
+    if isinstance(declared, str):
+        return declared
+    parsed = parse_licence(declared)
+    return parsed.name or parsed.identifier
+
+
+class LicenceSummary(TypedDict):
+    """A template's licence as the data source JSON gives it (`license`), for a page to show."""
+
+    label: str | None
+    url: str | None
+    obligations: list[str] | None
+    """What serving or sharing the data requires: `attribution`, `share-alike`, `non-commercial`,
+    `no-derivatives`. None when this licence's terms are not recorded, which is not the same as none."""
+
+
+def licence_summary(declared: Any) -> LicenceSummary:
+    """The label, link and obligations of a template's `license`."""
+    parsed = parse_licence(declared)
+    obligations = sorted(parsed.obligations) if parsed.known else None
+    return {"label": licence_label(declared), "url": parsed.url, "obligations": obligations}

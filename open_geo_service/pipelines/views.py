@@ -111,6 +111,7 @@ def readable_dry_run(record: PipelineRecord) -> DryRunResult | None:
         error=WITHHELD_FAILURE if dry_run.error is not None else None,
         inputs=dry_run.inputs,
         withheld=True,
+        passed=dry_run.passed,
     )
 
 

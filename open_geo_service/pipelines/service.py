@@ -8,7 +8,7 @@ from its export plugin's pipeline hooks. Running and delivering is `pipelines.ru
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jsonschema
 
@@ -26,6 +26,9 @@ from open_geo_service.pipelines.schemas import (
 from open_geo_service.pipelines.workflow import BoundWorkflow, WorkflowBindingError
 from open_geo_service.shared.provenance import json_digest
 from open_geo_service.shared.time import utc_now
+
+if TYPE_CHECKING:
+    from open_geo_service.auth.tokens import Principal
 
 logger = logging.getLogger(__name__)
 
@@ -144,8 +147,13 @@ def approved(record: PipelineRecord) -> bool:
     )
 
 
-def choices() -> dict[str, Any]:
-    """What the create form offers: pipeline-ready workflows, inputs and destinations."""
+def choices(viewer: Principal, *, inputs: bool = True) -> dict[str, Any]:
+    """What the create form offers *viewer*: pipeline-ready workflows, inputs and destinations.
+
+    A stored workflow is offered only to its owner and operators, as `GET /process_graphs` lists
+    it. With `inputs=False` the datasets and collections are left out, which saves reading every
+    store's record and every collection's GeoParquet footer.
+    """
     from open_geo_service.features.services import list_feature_collections
     from open_geo_service.ingestions.services import list_datasets
     from open_geo_service.openeo.workflows import list_workflows
@@ -157,9 +165,11 @@ def choices() -> dict[str, Any]:
             "parameters": workflow_binding.parameters(record),
             "interval": workflow_binding.interval_parameters(record),
         }
-        for record in list_workflows().processes
+        for record in list_workflows(visible_to=viewer).processes
         if workflow_binding.pipeline_ready(record)
     ]
+    if not inputs:
+        return {"workflows": workflows, "destinations": destination_choices()}
     datasets = [
         {
             "id": item.dataset_id,
@@ -181,7 +191,17 @@ def choices() -> dict[str, Any]:
         }
         for record in list_feature_collections().items
     ]
-    destinations = [
+    return {
+        "workflows": workflows,
+        "datasets": datasets,
+        "collections": collections,
+        "destinations": destination_choices(),
+    }
+
+
+def destination_choices() -> list[dict[str, Any]]:
+    """The destination plugins, each with its settings schema and form."""
+    return [
         {
             "id": plugin_id,
             "format": plugin.format,
@@ -190,7 +210,6 @@ def choices() -> dict[str, Any]:
         }
         for plugin_id, plugin in sorted(destination_plugins().items())
     ]
-    return {"workflows": workflows, "datasets": datasets, "collections": collections, "destinations": destinations}
 
 
 # --- validation ------------------------------------------------------------------------------

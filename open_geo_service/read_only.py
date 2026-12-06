@@ -19,6 +19,8 @@ silently open the instance to everyone while appearing to work in testing.
 
 from __future__ import annotations
 
+from typing import Any
+
 from open_geo_service.auth.route_table import route_tier
 from open_geo_service.auth.tokens import Tier
 
@@ -42,3 +44,19 @@ def is_blocked(method: str, path: str) -> bool:
     if method == "POST" and (path.rstrip("/") or "/") == "/result":
         return False
     return route_tier(method, path) > Tier.PUBLIC
+
+
+CLOSED_MARK = "x-closed-when-read-only"
+
+
+def mark_closed_operations(schema: dict[str, Any]) -> dict[str, Any]:
+    """Mark each OpenAPI operation `is_blocked` refuses with `x-closed-when-read-only: true`.
+
+    Marked whatever the instance's mode, so the document is the same everywhere; a client reads
+    `read_only` from `GET /info` to know whether the marks apply (the web app's API page).
+    """
+    for path, operations in schema.get("paths", {}).items():
+        for method, operation in operations.items():
+            if isinstance(operation, dict) and is_blocked(method, path):
+                operation[CLOSED_MARK] = True
+    return schema

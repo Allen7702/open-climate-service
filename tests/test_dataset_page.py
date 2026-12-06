@@ -366,7 +366,7 @@ def test_coverage_reads_at_the_dataset_period(period_type: str, start: str, end:
 
 
 _NOT_FETCHED = "not fetched by a provider"
-_OWNED_ELSEWHERE = "fetched by provider 'overture', but its data source now names 'fake'"
+_OWNED_ELSEWHERE = "fetched by provider 'overture', so provider 'fake' may not overwrite it"
 _NO_PROVIDER = "no provider on this instance fetches it"
 
 
@@ -405,7 +405,7 @@ def test_a_vector_dataset_offers_refresh_only_where_the_refresh_would_run(
     monkeypatch.setattr(
         feature_services,
         "registered_collections",
-        lambda: {"districts": SimpleNamespace(features=SimpleNamespace(provider=owner))},
+        lambda: {"districts": SimpleNamespace(dataset_id="districts", features=SimpleNamespace(provider=owner))},
     )
     monkeypatch.setattr(
         registry_datasets, "get_dataset", lambda dataset_id: {"id": dataset_id} if raster_collision else None
@@ -423,6 +423,29 @@ def test_a_vector_dataset_offers_refresh_only_where_the_refresh_would_run(
     assert "no source to sync from" not in text
     assert "Refresh" in text and "Status and display" not in text
     assert 'id="sync-form"' not in html
+
+    # The collection's JSON says the same, for the web app's dataset page.
+    from fastapi.testclient import TestClient
+
+    from open_geo_service.features.schemas import FeatureCollectionRecord
+    from open_geo_service.main import app
+
+    monkeypatch.setattr(
+        feature_services,
+        "_build_record",
+        lambda collection_id, record, template: FeatureCollectionRecord(
+            id=collection_id,
+            name="Districts",
+            id_property="id",
+            feature_count=1,
+            primary_geometry="geometry",
+            crs="EPSG:4326",
+            extent=_record("districts").extent,
+            last_updated=_record("districts").last_updated,
+        ),
+    )
+    answered = TestClient(app).get("/features/districts").json()["refresh_blocked"]
+    assert answered is None if blocked is None else blocked in answered
 
 
 @pytest.mark.parametrize(("item_type", "raster"), [("coverage", True), ("feature", False)])

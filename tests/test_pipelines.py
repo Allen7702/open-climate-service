@@ -219,9 +219,9 @@ def _by_id(result: ValidationResult) -> dict[str, Check]:
 # --- schema: one workflow, opaque destination settings ---------------------------------------
 
 
-@pytest.mark.parametrize("pipeline_id", ["bad id", "a.b", "-x"])
-def test_spec_rejects_ids_that_cannot_name_an_export(pipeline_id: str) -> None:
-    with pytest.raises(ValueError, match="id must start"):
+@pytest.mark.parametrize("pipeline_id", ["bad id", "a.b", "-x", "workflows", "destinations"])
+def test_spec_rejects_ids_that_cannot_name_an_export_or_a_page(pipeline_id: str) -> None:
+    with pytest.raises(ValueError, match="id must start|id cannot be"):
         _spec(id=pipeline_id)
 
 
@@ -1113,7 +1113,7 @@ def test_dry_run_executes_the_run_graph_and_folds_the_report(
         record = record.model_copy(update={"dry_run": stored})
         with access.reading_as(Principal(id="token:reader", tier=Tier.AUTHENTICATED)):
             hidden = pipeline_views.readable_dry_run(record)
-        assert hidden is not None and hidden.withheld and hidden.error is None
+        assert hidden is not None and hidden.withheld and hidden.error is None and hidden.passed
         assert (hidden.values, hidden.periods, hidden.sample, hidden.report) == (0, [], [], None)
         assert pipeline_views.readable_dry_run(record) == stored
 
@@ -1367,6 +1367,15 @@ def test_lookup_route_searches_the_destination_with_the_form_so_far(
         data={**row, "field": "dest.series.0.category_option_combo", "q": "male"},
     )
     assert [option["value"] for option in combos.json()["options"]] == [_FEMALE, _MALE]
+    # As JSON: the settings so far, and the asking row's values.
+    as_json = client.post(
+        "/pipelines/lookups/dhis2/category_option_combos",
+        json={"q": "male", "settings": {"connection": "local"}, "row": {"data_element": _ELEMENT}},
+    )
+    assert as_json.status_code == 200, as_json.text
+    assert as_json.json() == combos.json()
+    refused = client.post("/pipelines/lookups/dhis2/data_sets", json={"settings": {}, "extra": 1})
+    assert refused.status_code == 422
     empty_row = client.post(
         "/pipelines/lookups/dhis2/category_option_combos", data={**row, "field": "dest.series.1.category_option_combo"}
     )
@@ -1524,6 +1533,33 @@ def test_page_creates_validates_and_shows_a_pipeline(client: TestClient, monkeyp
         assert f'name="{name}"' in create_page.text, name
     assert 'name="arg.temporal_extent"' in create_page.text and "Supplied by each run" in create_page.text
     assert '<option value="rain_monthly" selected>' in create_page.text
+    # The same form as JSON, for a client that draws it itself. Its inputs come from /datasets and
+    # /features, so it reads neither inventory.
+    from open_geo_service.features import services as feature_services
+    from open_geo_service.ingestions import services as ingestion_services
+
+    def unread() -> None:
+        raise AssertionError("the form's workflows or destinations read an inventory")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ingestion_services, "list_datasets", unread)
+        patched.setattr(feature_services, "list_feature_collections", unread)
+        workflows = client.get("/pipelines/workflows").json()
+        destinations = client.get("/pipelines/destinations").json()
+    assert workflows["default"] == "aggregate_by_features"
+    workflow = next(item for item in workflows["items"] if item["id"] == "aggregate_by_features")
+    kinds = {field["name"]: field["kind"] for field in workflow["fields"]}
+    assert kinds["dataset_id"] == "dataset" and kinds["geometries"] == "features"
+    assert kinds["temporal_extent"] == "interval" and kinds["method"] == "enum"
+    item_types = {field["name"]: field["item_type"] for field in workflow["fields"]}
+    assert item_types["dataset_id"] == "coverage" and item_types["geometries"] is None
+    [dhis2] = [item for item in destinations["items"] if item["id"] == "dhis2"]
+    assert dhis2["form"]["title"] == "DHIS2"
+    assert [section["title"] for section in dhis2["form"]["sections"]][:2] == ["Target", "Series mapping"]
+    fields = {field["name"]: field for section in dhis2["form"]["sections"] for field in section["fields"]}
+    assert fields["connection"]["widget"] == "select"
+    columns = {column["name"]: column for column in fields["series"]["columns"]}
+    assert columns["data_element"]["widget"] == "lookup" and "variable" not in columns
     created = client.post("/pipelines/new", data=_FORM, follow_redirects=False)
     assert created.status_code == 303, created.text[:800]
     assert created.headers["location"].endswith("/pipelines/rain-to-dhis2")
@@ -1542,6 +1578,7 @@ def test_page_creates_validates_and_shows_a_pipeline(client: TestClient, monkeyp
     listed = client.get("/pipelines", headers={"Accept": "application/json"}).json()
     assert [item["spec"]["id"] for item in listed["items"]] == ["rain-to-dhis2"]
     assert listed["items"][0]["validation"]["valid"] is True
+    assert listed["items"][0]["dry_run"] is None
 
 
 def test_a_dataset_parameter_offers_and_accepts_only_datasets_of_its_kind(client: TestClient) -> None:
@@ -1710,6 +1747,7 @@ def test_api_creates_dry_runs_and_switches_modes(
     assert ran.status_code == 200 and ran.json()["values"] == 4 and ran.json()["report"]["outcome"] == "dry_run"
     live = client.post("/pipelines/rain-to-dhis2/mode/live", headers={"Accept": "application/json"})
     assert live.status_code == 200 and live.json()["spec"]["delivery"]["mode"] == "live" and live.json()["approved"]
+    assert live.json()["dry_run"]["passed"] is True
     safe = client.post("/pipelines/rain-to-dhis2/mode/dry_run", headers={"Accept": "application/json"})
     assert safe.status_code == 200 and safe.json()["spec"]["delivery"]["mode"] == "dry_run"
     paused = client.post("/pipelines/rain-to-dhis2/mode/paused", headers={"Accept": "application/json"})
@@ -2578,7 +2616,7 @@ def test_the_skipped_list_is_bounded_and_says_what_it_dropped(
 ) -> None:
     _dhis2(monkeypatch)
     _validated()
-    monkeypatch.setattr(runner, "_SKIPPED_KEPT", 2)
+    monkeypatch.setattr(runner, "SKIPPED_KEPT", 2)
     html = {"Accept": "text/html"}
     assert client.post("/pipelines/rain-to-dhis2/mode/paused", headers=html, follow_redirects=False).status_code == 303
     start = datetime.now(UTC)

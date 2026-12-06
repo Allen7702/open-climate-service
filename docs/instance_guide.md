@@ -534,7 +534,8 @@ read_only: true
 ```
 
 Every state-changing request is refused with `403`, the openEO capabilities document stops
-advertising the endpoints that would refuse, and `GET /info` reports `read_only: true`.
+advertising the endpoints that would refuse, and `GET /info` reports `read_only: true`. The OpenAPI
+document marks the operations that are closed then with `x-closed-when-read-only`.
 
 Still available: the catalogue and metadata (`/collections`, `/stac`, `/datasets`,
 `/processes`, `/process_graphs`, `/extent`), the data (`/zarr/…`, `/icechunk/…`, downloads),

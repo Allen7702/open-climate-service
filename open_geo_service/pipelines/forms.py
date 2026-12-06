@@ -47,7 +47,7 @@ def parameter_fields(parameters: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "description": parameter.get("description", ""),
                 "enum": schema.get("enum") or [],
                 "default": parameter.get("default"),
-                "item_type": dataset_item_type(parameter),
+                "item_type": dataset_item_type(parameter) if kind == "dataset" else None,
                 "required": "default" not in parameter and not parameter.get("optional", False),
             }
         )

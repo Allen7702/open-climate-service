@@ -121,15 +121,48 @@ def _load_standard_processes() -> list[dict[str, Any]]:
     return result
 
 
-def get_openeo_process(process_id: str) -> dict[str, Any] | None:
-    """Return one openEO process description by id, or None if not found.
+ORIGIN_FIELD = "ogs:origin"
+"""The field every listed process carries: which loader registered it (`process_origins`).
 
-    Avoids rebuilding the full list just to look up a single entry.
+An extension field, prefixed as STAC's are, because openEO lets a process carry fields of its
+own and its `categories` say what a process does rather than where it comes from.
+"""
+
+
+def process_origins(plugins: list[tuple[str, Any]]) -> dict[str, str]:
+    """Where each of *plugins* (`load_plugin_processes`) comes from: `xclim`, `earthkit` or `geoservice`.
+
+    Decided by which loader registered the callable that won, so an instance plugin overriding
+    an xclim indicator by id counts as `geoservice`. A process not listed here is `core`: an
+    openEO standard process or a backend one such as `load_collection`.
     """
-    from open_geo_service.openeo.plugin_processes import load_plugin_processes, to_openeo_descriptor
+    from open_geo_service.openeo import earthkit_processes, xclim_processes
+
+    xclim = {id(func) for func in xclim_processes.scan()}
+    earthkit = {id(func) for func in earthkit_processes.scan()}
+    return {
+        process_id: "xclim" if id(func) in xclim else "earthkit" if id(func) in earthkit else "geoservice"
+        for process_id, func in plugins
+    }
+
+
+def get_openeo_process(process_id: str) -> dict[str, Any] | None:
+    """Return one openEO process description by id, with its origin, or None if not found."""
+    from open_geo_service.openeo.plugin_processes import load_plugin_processes
+
+    plugins = load_plugin_processes()
+    found = _find_openeo_process(process_id, plugins)
+    if found is None:
+        return None
+    return {**found, ORIGIN_FIELD: process_origins(plugins).get(process_id, "core")}
+
+
+def _find_openeo_process(process_id: str, plugins: list[tuple[str, Any]]) -> dict[str, Any] | None:
+    """One process description by id, without building the full list."""
+    from open_geo_service.openeo.plugin_processes import to_openeo_descriptor
 
     # Plugin processes take highest precedence
-    for pid, func in load_plugin_processes():
+    for pid, func in plugins:
         if pid == process_id:
             return to_openeo_descriptor(func)
 
@@ -164,7 +197,7 @@ def get_openeo_process(process_id: str) -> dict[str, Any] | None:
 
 
 def list_openeo_processes() -> list[dict[str, Any]]:
-    """Return all openEO-compatible process descriptions.
+    """Return all openEO-compatible process descriptions, each with its origin (`ORIGIN_FIELD`).
 
     Merges openeo-processes-dask standard processes, backend-specific processes
     (load_collection, save_result), and @process-decorated plugin functions.
@@ -185,8 +218,11 @@ def list_openeo_processes() -> list[dict[str, Any]]:
             merged[pid] = p
 
     # Plugin processes override everything with the same id
-    for _pid, func in load_plugin_processes():
+    plugins = load_plugin_processes()
+    for _pid, func in plugins:
         descriptor = to_openeo_descriptor(func)
         merged[descriptor["id"]] = descriptor
 
-    return list(merged.values())
+    origins = process_origins(plugins)
+    # Copied, as the backend list and the registry's specs are shared between calls.
+    return [{**p, ORIGIN_FIELD: origins.get(pid, "core")} for pid, p in merged.items()]

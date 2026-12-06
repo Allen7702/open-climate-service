@@ -6,6 +6,7 @@ import os
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,7 +15,8 @@ from starlette.routing import Route
 
 import open_geo_service.startup  # noqa: F401  # pyright: ignore[reportUnusedImport]
 from open_geo_service import config as api_config
-from open_geo_service import storage, writer_lease
+from open_geo_service import read_only, storage, writer_lease
+from open_geo_service.auth import account
 from open_geo_service.auth import routes as auth_routes
 from open_geo_service.auth.middleware import AccessMiddleware
 from open_geo_service.auth.tokens import access_settings
@@ -474,6 +476,7 @@ def create_app() -> FastAPI:
     check = [Depends(dataset_access.readable_path_dataset)]
     _app.include_router(system_routes.router, tags=["System"])
     _app.include_router(auth_routes.router, tags=["System"])
+    _app.include_router(account.router)
     _app.include_router(openeo_routes.capabilities_router, tags=["openEO"])
     _app.include_router(stac_routes.router, prefix="/stac", tags=["STAC"])
     _app.include_router(openeo_routes.collections_router, prefix="/collections", tags=["openEO"], dependencies=check)
@@ -500,6 +503,15 @@ def create_app() -> FastAPI:
         Route("/mcp", endpoint=McpEndpoint(), methods=["GET", "POST", "DELETE"], include_in_schema=False)
     )
 
+    generate_openapi = _app.openapi
+
+    def openapi() -> dict[str, Any]:
+        """FastAPI's document, with the operations read-only mode refuses marked once."""
+        if _app.openapi_schema is None:
+            _app.openapi_schema = read_only.mark_closed_operations(generate_openapi())
+        return _app.openapi_schema
+
+    _app.openapi = openapi  # type: ignore[method-assign]
     return _app
 
 

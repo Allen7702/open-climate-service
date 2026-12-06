@@ -22,6 +22,7 @@ from open_geo_service.shared.licences import (
     NON_COMMERCIAL,
     STAC_LICENSE_OTHER,
     UNDECLARED,
+    licence_summary,
     parse_licence,
 )
 
@@ -84,6 +85,11 @@ def test_a_named_licence_without_spdx_is_accepted() -> None:
 def test_an_unknown_identifier_is_unknown_not_permissive() -> None:
     """The safe answer for a licence nobody has checked is "we do not know"."""
     assert parse_licence("SomeVendorLicence-2.0").commercial_use is None
+    # The summary a page shows says so too, rather than listing no obligations as for CC0.
+    assert licence_summary("ODC-By-1.0")["obligations"] is None
+    assert licence_summary("CC0-1.0")["obligations"] == []
+    # A mapping without a name is labelled by its identifier.
+    assert licence_summary({"id": "CC-BY-4.0", "url": "https://x.test"})["label"] == "CC-BY-4.0"
 
 
 def test_explicit_obligations_describe_a_licence_in_neither_table() -> None:

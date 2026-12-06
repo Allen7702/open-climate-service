@@ -86,9 +86,11 @@ def test_declared_temporal_end_is_none_when_absent() -> None:
 
 
 def test_spanning_dataset_still_requires_a_start_over_http(client: TestClient) -> None:
-    response = client.post("/ingestions", json={"dataset_id": "worldpop_population_global2_100m"})
-    assert response.status_code == 400, response.text
-    assert "requires a start period" in response.json()["detail"]
+    """Refused before a job is queued too, rather than accepted with 202 and failed in the job."""
+    for headers in ({}, {"Prefer": "respond-async"}):
+        response = client.post("/ingestions", json={"dataset_id": "worldpop_population_global2_100m"}, headers=headers)
+        assert response.status_code == 400, response.text
+        assert "requires a start period" in response.json()["detail"]
 
 
 def test_ingest_form_offers_the_declared_end_for_a_spanning_dataset(client: TestClient) -> None:
@@ -334,22 +336,6 @@ def test_a_climatology_ingest_from_the_form_reaches_the_plugin(
 
     assert "reached the plugin" in body
     assert "requires a start period" not in body
-    assert "Start period is required" not in body
-
-
-def test_manage_form_start_rejection_is_dataset_aware(client: TestClient) -> None:
-    """The unconditional "Start date is required" gate is gone from the ingest route.
-
-    The rejection still happens in ``manage_ingest`` rather than downstream in
-    ``create_artifact`` — deliberately, because the ingest runs inside an event stream and a
-    failure there arrives after the response has begun. What changed is that it now consults
-    ``is_future_facing()`` instead of rejecting every blank start.
-    """
-    from open_geo_service.system import routes
-
-    source = Path(routes.__file__).read_text(encoding="utf-8")
-    assert 'detail="Start date is required"' not in source
-    assert "is_future_facing(template)" in source
 
 
 def test_a_climatology_form_has_no_date_fields(client: TestClient) -> None:

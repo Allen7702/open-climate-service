@@ -394,11 +394,32 @@ def test_reload_on_a_disabled_scheduler_only_updates_the_listing(instance: None)
 
 
 def test_api_creates_reads_updates_pauses_and_deletes(
-    client: TestClient, mounted_client_factory: MountedClientFactory
+    client: TestClient, mounted_client_factory: MountedClientFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    created = client.post("/schedules/sync", json={"dataset_id": "era5", "cron": "0 6 * * *"})
+    import open_geo_service.ingestions.services as ingestion_services
+
+    monkeypatch.setattr(ingestion_services, "get_dataset_or_404", lambda dataset_id: _dataset(dataset_id))
+    timing = {"frequency": "daily", "check_time": "06:00", "weekday": "mon", "month_day": 5}
+    created = client.post("/schedules/sync", json={"dataset_id": "era5", "timing": timing})
     assert created.status_code == 201, created.text
     assert created.json()["source"] == "store" and created.json()["enabled"] is True
+    assert created.json()["cron"] == "0 6 * * *"
+    assert created.json()["timing"]["frequency"] == "daily"
+    weekly = client.put(
+        "/schedules/sync/era5", json={"timing": {"frequency": "weekly", "check_time": "07:30", "weekday": "fri"}}
+    )
+    assert weekly.json()["cron"] == "30 7 * * fri"
+    custom = client.put("/schedules/sync/era5", json={"cron": "0 */6 * * *"}).json()
+    assert custom["timing"] is None
+    for timing, reason in (
+        ({"frequency": "monthly", "check_time": "06:00", "month_day": 30}, "from 1 to 28"),
+        ({"frequency": "daily", "check_time": "25:00"}, "between 00:00 and 23:59"),
+    ):
+        refused = client.put("/schedules/sync/era5", json={"timing": timing})
+        assert refused.status_code == 422 and reason in refused.text, refused.text
+    both = client.put("/schedules/sync/era5", json={"cron": "0 6 * * *", "timing": timing})
+    assert both.status_code == 422 and "not both" in both.text
+    assert client.put("/schedules/sync/era5", json={"cron": "0 6 * * *"}).status_code == 200
     assert created.headers["Location"] == created.json()["links"]["self"] == "/schedules/sync/era5"
     assert created.json()["links"] == {"self": "/schedules/sync/era5", "dataset": "/datasets/era5", "last_job": None}
     for body, field in (

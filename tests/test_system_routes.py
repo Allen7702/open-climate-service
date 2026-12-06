@@ -279,7 +279,7 @@ async def test_manage_ingest_rejects_blank_start(monkeypatch: pytest.MonkeyPatch
     # The rejection is dataset-aware: only a forecast (temporal_direction: future) may omit the
     # start, so a historical template is still refused.
     detail = json.loads(bytes(response.body))["error"]
-    assert "Start period is required" in detail
+    assert "requires a start period" in detail
     assert "chirps3_precipitation_daily" in detail
 
 

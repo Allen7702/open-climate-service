@@ -27,6 +27,7 @@ from open_geo_service.scheduler.schemas import (
     ScheduleLinks,
     ScheduleListView,
     ScheduleStatus,
+    ScheduleTiming,
     ScheduleView,
 )
 from open_geo_service.scheduler.service import (
@@ -104,7 +105,8 @@ async def _body(request: Request, model: type[ScheduleCreate | ScheduleChange]) 
             raise body_error(exc) from exc
         except ValueError as exc:  # not JSON
             raise HTTPException(status_code=400, detail=f"The body is not JSON: {exc}") from exc
-        return parsed.model_dump(exclude_unset=True), None
+        # `timing` has been turned into `cron`.
+        return parsed.model_dump(exclude_unset=True, exclude={"timing"}), None
     form = await request.form()
     field = {key: str(value).strip() for key, value in form.items() if isinstance(value, str)}
     body: dict[str, Any] = {
@@ -229,12 +231,21 @@ def _linked(request: Request, status: ScheduleStatus) -> ScheduleView:
         dataset=f"{mount}/datasets/{status.dataset_id}",
         last_job=f"{mount}/ingestions/jobs/{status.last_job_id}" if status.last_job_id else None,
     )
-    return ScheduleView(**status.model_dump(), links=links)
+    return ScheduleView(
+        **status.model_dump(),
+        links=links,
+        timing=ScheduleTiming.of(status.cron),
+    )
 
 
 def _body_schema(model: type[ScheduleCreate | ScheduleChange]) -> dict[str, Any]:
-    """OpenAPI for a body the route reads itself, so the dataset page's forms can post to the same route."""
-    return {"requestBody": {"required": True, "content": {"application/json": {"schema": model.model_json_schema()}}}}
+    """OpenAPI for a body the route reads itself, so the dataset page's forms can post to the same route.
+
+    A nested model points into the document's components, where `ScheduleView` puts `ScheduleTiming`.
+    """
+    schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
+    schema.pop("$defs", None)
+    return {"requestBody": {"required": True, "content": {"application/json": {"schema": schema}}}}
 
 
 # Changes answer JSON clients with the schedule and a form with a redirect; OpenAPI shows the JSON.

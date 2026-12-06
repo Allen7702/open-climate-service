@@ -5,9 +5,48 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from open_geo_service.scheduler.dispatcher import CheckOutcome
+from open_geo_service.scheduler.presets import cron_from_form, form_values
+
+Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+class ScheduleTiming(BaseModel):
+    """When to check, as one of the simple choices the web interface offers, in the instance's timezone.
+
+    Turned into the stored cron expression on the server (`presets.py`). Only the field the
+    frequency uses is read: `weekday` for weekly checks, `month_day` for monthly ones.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    frequency: Literal["daily", "weekly", "monthly"]
+    check_time: str = Field(description="Time of day to check, HH:MM.", examples=["06:00"])
+    weekday: Weekday = "mon"
+    month_day: int = Field(default=5, description="Day of the month, 1 to 28 so every month has one.")
+
+    def cron(self) -> str:
+        """The five-field cron expression these choices stand for; ValueError for an invalid choice."""
+        return cron_from_form({**self.model_dump(), "month_day": str(self.month_day)})
+
+    @classmethod
+    def of(cls, cron: str) -> ScheduleTiming | None:
+        """*cron* as the simple choices; None for a cron expression none of them can say."""
+        values = form_values(cron, None)
+        if values["frequency"] == "custom":
+            return None
+        chosen = {key: values[key] for key in ("frequency", "check_time", "weekday")}
+        return cls.model_validate({**chosen, "month_day": int(values["month_day"])})
+
+
+def _cron_from_timing(model: ScheduleCreate | ScheduleChange) -> None:
+    """Set `cron` from `timing`; a schedule takes one or the other."""
+    if model.timing is not None:
+        if model.cron is not None:
+            raise ValueError("Give either cron or timing, not both")
+        model.cron = model.timing.cron()
 
 
 class ScheduleCreate(BaseModel):
@@ -16,10 +55,22 @@ class ScheduleCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dataset_id: str = Field(min_length=1, description="The managed dataset to keep current.")
-    cron: str = Field(min_length=1, description="Five-field cron expression, in the instance's timezone.")
+    cron: str | None = Field(
+        default=None, min_length=1, description="Five-field cron expression, in the instance's timezone."
+    )
+    timing: ScheduleTiming | None = Field(
+        default=None, description="In place of `cron`: when to check, as one of the simple choices."
+    )
     publish: bool = Field(default=True, description="Publish each new version the sync makes.")
     max_attempts: int = Field(default=3, ge=1, description="Attempts per scheduled check, the first included.")
     enabled: bool = Field(default=True, description="False saves the schedule paused.")
+
+    @model_validator(mode="after")
+    def _when(self) -> ScheduleCreate:
+        _cron_from_timing(self)
+        if self.cron is None:
+            raise ValueError("Give a cron expression, or timing for one of the simple choices")
+        return self
 
 
 def _without_null(schema: dict[str, Any]) -> None:
@@ -41,6 +92,7 @@ class ScheduleChange(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra=_without_null)
 
     cron: str | None = Field(default=None, min_length=1)
+    timing: ScheduleTiming | None = Field(default=None, description="In place of `cron`, as on create.")
     publish: bool | None = None
     max_attempts: int | None = Field(default=None, ge=1)
     enabled: bool | None = None
@@ -51,6 +103,11 @@ class ScheduleChange(BaseModel):
         if value is None:
             raise ValueError("leave the setting out to keep it; it cannot be null")
         return value
+
+    @model_validator(mode="after")
+    def _when(self) -> ScheduleChange:
+        _cron_from_timing(self)
+        return self
 
 
 class ScheduleLinks(BaseModel):
@@ -89,6 +146,9 @@ class ScheduleView(ScheduleStatus):
     """A schedule as clients see it: its status with links into this deployment."""
 
     links: ScheduleLinks
+    timing: ScheduleTiming | None = Field(
+        default=None, description="The cron expression as the simple choices; None for one they cannot say."
+    )
 
 
 class ClockStatus(BaseModel):

@@ -1,10 +1,12 @@
 """FastAPI router exposing the data source endpoints (`/data-sources`)."""
 
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 
+from open_geo_service.shared.licences import licence_summary
 from open_geo_service.shared.urls import mount_prefix
 
 from .services import datasets
@@ -20,13 +22,23 @@ def _with_ingestability(dataset: dict[str, Any]) -> dict[str, Any]:
     an operator no way to tell an ingestable template from a workflow output, and the answer
     arrives as a failed ingest (CLIM-912).
     """
-    return {**dataset, "itemType": "coverage", **_ingestability(dataset)}
+    return {
+        **dataset,
+        "itemType": "coverage",
+        **_ingestability(dataset),
+        **_license(dataset),
+    }
 
 
 def _ingestability(template: dict[str, Any]) -> dict[str, Any]:
     """`ingestable`, and `ingestion_error` when the plugin a template declares cannot be loaded (CLIM-2043)."""
     ingestable, reason = datasets.ingestability(template)
     return {"ingestable": ingestable, **({"ingestion_error": reason} if reason else {})}
+
+
+def _license(template: dict[str, Any]) -> dict[str, Any]:
+    """`license` as the template declares it, read for its label, link and obligations."""
+    return {"license": licence_summary(template.get("license"))}
 
 
 def _feature_template_view(template: dict[str, Any], providers: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -38,7 +50,12 @@ def _feature_template_view(template: dict[str, Any], providers: dict[str, Any] |
     """
     from open_geo_service.features.services import is_refreshable
 
-    return {**template, "itemType": "feature", "ingestable": is_refreshable(template, providers)}
+    return {
+        **template,
+        "itemType": "feature",
+        "ingestable": is_refreshable(template, providers),
+        **_license(template),
+    }
 
 
 @router.get(
@@ -82,7 +99,20 @@ def list_data_sources(request: Request, response: Response) -> list[dict[str, An
 
 def _table_template_view(template: dict[str, Any]) -> dict[str, Any]:
     """A table template, marked as one; every table template declares a plugin."""
-    return {**template, "itemType": "table", **_ingestability(template)}
+    return {
+        **template,
+        "itemType": "table",
+        **_ingestability(template),
+        **_license(template),
+    }
+
+
+def _ingest_form(template: dict[str, Any]) -> dict[str, Any]:
+    """`ingest`: what an ingest form offers for a raster or table template, as its page does."""
+    from open_geo_service.ingestions.ingest_range import PERIOD_FORMAT_HINTS, ingest_defaults
+
+    hint = PERIOD_FORMAT_HINTS.get(str(template.get("period_type") or ""), "")
+    return {"ingest": {**ingest_defaults(template, date.today()), "format_hint": hint}}
 
 
 def _get_dataset_or_404(dataset_id: str) -> dict[str, Any]:
@@ -103,6 +133,10 @@ def get_data_source(dataset_id: str, request: Request, response: Response) -> di
 
     JSON by default. A browser gets the page, where the data source can also be ingested;
     `?f=html` and `?f=json` choose explicitly.
+
+    `license` is the template's licence as a label, link and obligations, and for a raster or
+    table template `ingest`: the start and end an ingest form offers, whether the start is
+    required, and the period format.
     """
     # Note: have to import inside function to avoid circular import
     from open_geo_service.shared.negotiation import prefers_html
@@ -139,7 +173,7 @@ def get_data_source(dataset_id: str, request: Request, response: Response) -> di
         return page
     coverage = get_data_coverage(dataset)
     dataset.update(coverage)
-    return _with_ingestability(dataset)
+    return {**_with_ingestability(dataset), **_ingest_form(dataset)}
 
 
 def _table_data_source(dataset_id: str, request: Request) -> dict[str, Any] | HTMLResponse:
@@ -156,4 +190,8 @@ def _table_data_source(dataset_id: str, request: Request) -> dict[str, Any] | HT
         page = HTMLResponse(render_data_source_page(template, mount_prefix(request)))
         page.headers["Vary"] = "Accept"
         return page
-    return {**_table_template_view(template), "has_data": store.latest_record(dataset_id) is not None}
+    return {
+        **_table_template_view(template),
+        **_ingest_form(template),
+        "has_data": store.latest_record(dataset_id) is not None,
+    }

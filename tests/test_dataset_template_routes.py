@@ -91,6 +91,11 @@ def test_a_template_with_nothing_ingested_is_returned_with_null_coverage(
     assert body["coverage"]["spatial_wgs84"] is None
     # The declaration itself still has to survive.
     assert body["units"] == "mm"
+    # What the page needs beside it: the licence read for what it obliges, and the ingest form's range.
+    assert body["license"] == {"label": "CC-BY-4.0", "url": None, "obligations": ["attribution"]}
+    assert body["ingest"]["start_required"] is True
+    assert body["ingest"]["direction"] == "past"
+    assert body["ingest"]["format_hint"] == "YYYY-MM-DD"
 
 
 def test_a_template_with_data_still_reports_derived_coverage(
