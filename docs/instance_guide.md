@@ -764,24 +764,32 @@ backups. A version overwritten or removed by mistake, or by a restore, can then 
 3. Copy `catalog/vectors/` and `catalog/tables/` under the bucket's prefix to another prefix,
    or note the time to find their bucket versions by. The writer can write before step 5: it
    recovers jobs at startup, and a schedule or a pipeline delivery can write to a table. A
-   write keeps only the files its new record names, and a restored record whose file is gone
-   is left out, so the write starts the table over and removes the newer file. A table fed by
-   a pipeline has no provider to fetch it from again.
+   table fed by a pipeline has no provider to fetch it from again. GeoService 0.2.0 and
+   earlier named a table's files by their rows' time, not by when they were written, so a late
+   delivery's file can sort before the one it replaced, and the refusal in step 6 misses it.
+   Before step 4, check every table dataset whose folder holds a Parquet file besides the one
+   its record names, as step 6 describes, and choose the file to keep by its rows or its
+   modification time, not by its name.
 4. Start the writer once with `GEOSERVICE_TAKE_OVER_WRITER_LEASE=1`. The lease in the bucket is
    the lost writer's, so it is refused without the setting. If the lost writer had stopped
    cleanly, its lease holds a digest of its newer records, which the setting never overrides:
    delete `writer.json` under the bucket's prefix first, the deliberate choice to start from
    the snapshot's records.
-5. Fetch again every vector and table dataset updated after the snapshot. Its record names a
-   file that a later version replaced and removed, so it is left out of the listings and the
-   catalog until then. Raster records are brought into step with their stores at startup.
-   A start with the takeover setting keeps the newer files no restored record names, the only
-   copy of data the provider may no longer serve; restart without the setting only after the
-   fetches, as that start removes them.
-6. Check each table dataset's periods (`GET /tables/{id}/rows`) against its file in the copy
-   before the restore counts as done. A table that was started over lacks the earlier periods:
-   fetch them again, or run its pipeline over them (`POST /pipelines/{id}/runs`). Keep the copy
-   until every table is whole.
+5. Fetch again every vector dataset updated after the snapshot, and every table dataset once
+   step 6 has brought its newest file back under its recorded name. A record that names a
+   removed file is left out of the listings and the catalog until then. Raster records are
+   brought into step with their stores at startup. A start with the takeover setting keeps the
+   newer files no restored record names, the only copy of data the provider may no longer
+   serve; restart without the setting only after the fetches, as that start removes them.
+6. A table dataset whose restored record does not name the newest Parquet file in its folder
+   refuses every write, its fetch and its pipeline's deliveries: the recorded file was removed,
+   or is still there but older. The refusal names the files. Each write merges into the file
+   before it, so the newest holds the table's values as of the loss, but it may be from a write
+   the lost writer had not finished recording, which no caller was told had succeeded. Keep it
+   to keep that write's rows, or keep the one before it to leave them out: move the file you
+   keep to the recorded name and remove every newer one; the next write merges into it. Then
+   check its periods (`GET /tables/{id}/rows`) against the copy before the restore counts as
+   done, and keep the copy until every table is whole.
 
 **Providers.** The writer lease needs a bucket that refuses a create-only write when the object
 exists and a write whose ETag no longer matches. These passed the S3 tests:

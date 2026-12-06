@@ -9,7 +9,6 @@ import stat
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -100,7 +99,7 @@ def test_a_write_stopped_between_file_and_record_is_removed_at_the_writers_next_
         id_property="orgUnitCode",
     )
     stopped_table = table_store._write_file(
-        layout.dataset_dir(layout.Kind.TABLE, "rain_districts"), pq.read_table(table), datetime.now(UTC)
+        layout.dataset_dir(layout.Kind.TABLE, "rain_districts"), pq.read_table(table)
     )
     for path in (districts, table, replaced):
         os.utime(path, (time.time() - 86400, time.time() - 86400))

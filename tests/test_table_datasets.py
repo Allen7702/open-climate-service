@@ -260,8 +260,10 @@ def test_a_reader_during_a_write_sees_the_files_before_it(
 def test_a_replaced_file_is_removed_once_the_grace_period_has_passed(
     stores: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first = _write([_row("D1", 1.0)], written_at=FIRST)
-    second = _write([_row("D1", 2.0)], written_at=LATER)
+    # In reverse `written_at` order, as a late delivery of an older export. Files are named by
+    # when they are written, so the replaced first one does not look newer and the third goes ahead.
+    first = _write([_row("D1", 1.0)], written_at=LATER)
+    second = _write([_row("D1", 2.0)], written_at=FIRST)
     # File times are not read: the replaced file looking newest changes nothing.
     if storage.backend_settings() is None:  # a bucket sets its own times
         os.utime(first.asset_paths[0], (time.time() + 1000, time.time() + 1000))
