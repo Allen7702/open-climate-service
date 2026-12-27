@@ -15,7 +15,7 @@ import functools
 import logging
 import math
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -216,7 +216,7 @@ def write_spatial_ref(ds: "xr.Dataset", code: str | int) -> "xr.Dataset":
     ``proj.assign_crs`` again because ``rio.write_crs`` removes xproj's CRS index.
     """
     import rioxarray  # noqa: F401  # pyright: ignore[reportUnusedImport]  # activates the .rio accessor
-    import xproj  # noqa: F401  # type: ignore[import-untyped]  # pyright: ignore[reportUnusedImport]
+    import xproj  # noqa: F401  # pyright: ignore[reportUnusedImport]
 
     # Named by a variable, or recognisable by the attribute every CF grid mapping carries.
     named = {
@@ -230,5 +230,4 @@ def write_spatial_ref(ds: "xr.Dataset", code: str | int) -> "xr.Dataset":
         var.encoding.pop("grid_mapping", None)
     ds = ds.proj.assign_crs(spatial_ref=code)
     ds = ds.rio.write_crs(code, grid_mapping_name="spatial_ref")
-    ds = ds.proj.assign_crs(spatial_ref=code)
-    return ds
+    return cast("xr.Dataset", ds.proj.assign_crs(spatial_ref=code))

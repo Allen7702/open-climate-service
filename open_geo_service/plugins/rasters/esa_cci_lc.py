@@ -17,7 +17,7 @@ import asyncio
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import xarray as xr
@@ -98,7 +98,7 @@ def _load_year(year: str, bbox: list[float]) -> xr.DataArray:
 def _with_time(ds: xr.Dataset, year: str) -> xr.Dataset:
     import rioxarray  # noqa: F401  # pyright: ignore[reportUnusedImport]  # activates the .rio accessor
 
-    ds = ds.rio.write_crs("EPSG:4326")
+    ds = cast(xr.Dataset, ds.rio.write_crs("EPSG:4326"))
     return ds.expand_dims({"t": [np.datetime64(f"{year}-01-01", "ns")]})
 
 

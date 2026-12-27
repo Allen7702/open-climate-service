@@ -7,7 +7,7 @@ from typing import Any, cast
 
 import numpy as np
 import xarray as xr
-import xproj  # noqa: F401  # type: ignore[import-untyped]  # pyright: ignore[reportUnusedImport]
+import xproj  # noqa: F401  # pyright: ignore[reportUnusedImport]
 import zarr
 from geozarr_toolkit import MultiscalesConventionMetadata, create_geozarr_attrs
 from topozarr import CoarseningMethod
