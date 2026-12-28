@@ -41,7 +41,8 @@ class DailyTemperaturePlugin(BaseDatasetPlugin):
         return [day for day in days if start <= day <= end]
 
     def fetch_period(self, period_id: str, bbox: list[float], **params: object) -> xr.Dataset:
-        return normalize_period(_grid(pd.Timestamp(period_id).day_of_year), variable="tas", period=period_id)
+        tas = _grid(pd.Timestamp(period_id).day_of_year).assign_attrs(units="degC")
+        return normalize_period(tas, variable="tas", period=period_id)
 
 
 class MonthlyTemperaturePlugin(BaseDatasetPlugin):
@@ -53,7 +54,8 @@ class MonthlyTemperaturePlugin(BaseDatasetPlugin):
 
     def fetch_period(self, period_id: str, bbox: list[float], **params: object) -> xr.Dataset:
         month = pd.Timestamp(period_id)
-        return normalize_period(_grid(month.month + 10 * (month.year - 2019)), variable="tas", period=period_id)
+        tas = _grid(month.month + 10 * (month.year - 2019)).assign_attrs(units="degC")
+        return normalize_period(tas, variable="tas", period=period_id)
 
 
 _TEMPLATES = """\

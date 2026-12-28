@@ -25,7 +25,6 @@
     params:
       variable: t2m
       temporal_aggregation: mean
-      unit_transform: kelvin_to_celsius
   units: degC
   cell_methods: "time: mean"
   resolution: 9 km x 9 km
@@ -65,7 +64,6 @@
     params:
       variable: tp
       temporal_aggregation: sum
-      unit_transform: metres_to_mm
   # The calendar-month total (CLIM-1638). xclim indices take a rate: convert with the
   # amount2rate process (docs/analysis/climate-indices.md).
   units: mm

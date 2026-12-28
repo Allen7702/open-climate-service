@@ -629,6 +629,13 @@ def _validate_dataset_template(dataset: object, *, source: str) -> None:
                 f"Dataset template '{dataset_id}' in {source} must define 'source_url', the page of the "
                 "source its data is fetched from"
             )
+        # The ingest converts each fetched variable to these units, so they are what the store
+        # holds; "1" or "" for dimensionless values and class codes.
+        if not isinstance(dataset.get("units"), str):
+            raise ValueError(
+                f"Dataset template '{dataset_id}' in {source} must define 'units', the units its data is "
+                'stored in ("1" for dimensionless values and class codes)'
+            )
 
     # Surface non-CF/udunits units so unit-aware processes (xclim indices) don't fail
     # cryptically later. Warn rather than reject — not every variable is a physical

@@ -1,16 +1,19 @@
 import asyncio
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import numpy as np
 import pytest
 import xarray as xr
 
+from open_geo_service.plugins.rasters import era5_heat
 from open_geo_service.plugins.rasters.era5_heat import (
     ERA5HeatDailyUTCIPlugin,
     ERA5HeatZarrDailyFromHourlyPlugin,
     ERA5HeatZarrHourlyPlugin,
 )
 from open_geo_service.shared.zarr import CachedTimeSeriesZarr
+from tests.test_era5_land_plugin import _cds_store, _ingest, _template
 
 _TEST_BBOX = [28.0, -3.0, 29.0, -2.0]
 
@@ -66,6 +69,21 @@ def test_daily_periods(monkeypatch: pytest.MonkeyPatch):
     assert days[-1] < end
 
 
+@pytest.mark.parametrize("units", ["K", None], ids=["kelvin", "no-units"])
+def test_daily_utci_is_ingested_in_celsius_whether_or_not_the_store_states_kelvin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, units: str | None
+) -> None:
+    store = _cds_store("utci", np.full(48, 300.0))
+    if units is None:
+        del store.utci.attrs["units"]
+    monkeypatch.setattr(era5_heat, "_open_cds_zarr", lambda _url: store)
+
+    day = _ingest(_template("era5heat_utci_daily"), "2020-01-01", [28.0, -3.0, 29.5, -1.5], tmp_path)
+
+    assert float(day.mean()) == pytest.approx(26.85)
+    assert day.attrs["units"] == "degC"
+
+
 def test_daily_fetch_reuses_cached_time_window(monkeypatch: pytest.MonkeyPatch):
     plugin = ERA5HeatZarrDailyFromHourlyPlugin(variable="utci", temporal_aggregation="mean")
     times = np.arange("2020-01-01", "2020-01-03", dtype="datetime64[h]").astype("datetime64[ns]")
@@ -115,8 +133,8 @@ def test_prepared_zarr_normalizes_y_once_for_reused_cached_source(monkeypatch: p
     assert prepare_calls == 1
     assert first_day.y.values.tolist() == [-2.0, -2.5]
     assert second_day.y.values.tolist() == [-2.0, -2.5]
-    np.testing.assert_allclose(first_day.utci.values, values[:24, ::-1, :] - 273.15)
-    np.testing.assert_allclose(second_day.utci.values, values[24:, ::-1, :] - 273.15)
+    np.testing.assert_allclose(first_day.utci.values, values[:24, ::-1, :])
+    np.testing.assert_allclose(second_day.utci.values, values[24:, ::-1, :])
 
 
 def test_daily_fetch_reuses_bounded_cache_while_progressing_forward(monkeypatch: pytest.MonkeyPatch):

@@ -39,7 +39,7 @@ The two halves of the term map directly onto the choices described in this docum
 
 - Dimensions are normalised regardless of the source convention: time is named `t`, and the spatial dimensions come last as `(y, x)`.
 - Every store records its coordinate reference system in GeoZarr metadata (see [CRS handling](#crs-handling)).
-- Units are standardised by the dataset plugin (e.g. Kelvin → Celsius).
+- Units are converted at ingest to the units the dataset template declares (e.g. Kelvin → Celsius), with [xclim](https://xclim.readthedocs.io)'s unit conversion.
 
 **Cloud-optimized** means the data can be accessed efficiently over HTTP without downloading the whole file. The Zarr and GeoZarr formats provide all the necessary properties — chunk-level access, HTTP-native serving, multiscale pyramids, and cloud compatibility.
 

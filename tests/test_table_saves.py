@@ -44,7 +44,7 @@ class ElevationPlugin(BaseDatasetPlugin):
     """A source with no periods: 1000 m in the first column, 100 m higher in each one east."""
 
     def fetch(self, bbox: list[float], **params: Any) -> xr.Dataset:
-        return _grid(lambda column: 1000 + 100 * column).to_dataset(name="elevation")
+        return _grid(lambda column: 1000 + 100 * column).assign_attrs(units="m").to_dataset(name="elevation")
 
 
 class MonthlyRainPlugin(BaseDatasetPlugin):
@@ -56,7 +56,7 @@ class MonthlyRainPlugin(BaseDatasetPlugin):
     def fetch_period(self, period_id: str, bbox: list[float], **params: object) -> xr.Dataset:
         month = int(period_id[-2:])
         data = _grid(lambda column: 10 * month + (column if month == 1 else 0))
-        return normalize_period(data, variable="precip", period=period_id)
+        return normalize_period(data.assign_attrs(units="mm"), variable="precip", period=period_id)
 
 
 _TEMPLATES = """

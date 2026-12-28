@@ -21,12 +21,7 @@ from open_geo_service.shared.time import (
 )
 from open_geo_service.shared.zarr import DEFAULT_MAX_CACHE_BYTES, CachedTimeSeriesZarr
 from open_geo_service.streaming import BaseDatasetPlugin, normalize_period
-from open_geo_service.transforms.unit_conversion import (
-    amount_as_rate,
-    is_accumulated,
-    kelvin_to_celsius,
-    metres_to_mm,
-)
+from open_geo_service.transforms.unit_conversion import amount_as_rate, is_accumulated, reject_unit_transform
 
 _CDS_ZARR_GROUPS = {
     "sfc-soil-water": "005",
@@ -59,14 +54,13 @@ _CDS_ZARR_STORES = {
     for variable, group in _CDS_ZARR_VARIABLE_GROUPS.items()
 }
 _CDS_TIME_DIM = "time"
-_UNIT_TRANSFORMS = {
-    "kelvin_to_celsius": kelvin_to_celsius,
-    "metres_to_mm": metres_to_mm,
-}
 
 
 class ERA5LandCDSHourlyPlugin(BaseDatasetPlugin):
-    """Read one variable from a CDS geo-chunked ERA5-Land ARCO Zarr store."""
+    """Read one variable from a CDS geo-chunked ERA5-Land ARCO Zarr store.
+
+    Values keep the store's units; the ingest converts them to the template's.
+    """
 
     max_concurrency = 1
     commit_batch_size = 24
@@ -75,10 +69,10 @@ class ERA5LandCDSHourlyPlugin(BaseDatasetPlugin):
         self,
         variable: str,
         zarr_url: str | None = None,
-        unit_transform: str | None = None,
         max_cache_bytes: int = DEFAULT_MAX_CACHE_BYTES,
         **kwargs: Any,
     ) -> None:
+        reject_unit_transform(kwargs)
         source_url = zarr_url or _CDS_ZARR_STORES.get(variable)
         if not source_url:
             raise ValueError(
@@ -86,12 +80,7 @@ class ERA5LandCDSHourlyPlugin(BaseDatasetPlugin):
                 "specify its CDS geo-chunked Zarr URL with 'zarr_url'"
             )
 
-        if unit_transform:
-            if unit_transform not in _UNIT_TRANSFORMS.keys():
-                raise ValueError(f"Unknown unit_transform {unit_transform!r}; expected one of {list(_UNIT_TRANSFORMS)}")
-
         self.variable = variable
-        self.unit_transform = unit_transform
 
         self._zarr = CachedTimeSeriesZarr(
             source_url,
@@ -135,11 +124,7 @@ class ERA5LandCDSHourlyPlugin(BaseDatasetPlugin):
     def _prepare_zarr_dataset(self, ds: xr.Dataset, bbox: list[float]) -> xr.Dataset:
         ds = ds.rio.write_crs("EPSG:4326")
         ds = normalize_period(ds, variable=self.variable, bbox=list(bbox), time_dim=_CDS_TIME_DIM)
-        ds = normalize_y_direction(ds)
-        if not self.unit_transform or self.unit_transform == "none":
-            return ds
-        transform = _UNIT_TRANSFORMS[self.unit_transform]
-        return transform(ds, {"variable": self.variable})
+        return normalize_y_direction(ds)
 
     def _fetch_cutoff(self) -> datetime:
         if self._cached_cutoff is None:
@@ -226,6 +211,7 @@ class ERA5LandCDSDailyRelHumPlugin(BaseDatasetPlugin):
         max_cache_bytes: int = DEFAULT_MAX_CACHE_BYTES,
         **kwargs: Any,
     ) -> None:
+        reject_unit_transform(kwargs)
         if temporal_aggregation not in {"mean", "min", "max"}:
             raise ValueError(
                 f"temporal_aggregation must be one of 'mean', 'min', or 'max'; got {temporal_aggregation!r}"

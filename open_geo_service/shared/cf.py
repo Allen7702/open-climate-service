@@ -139,10 +139,37 @@ def apply_cf_metadata(
         _set(obj)
         return obj
 
-    targets: list[Any] = [variable] if variable and variable in obj.data_vars else list(obj.data_vars)
-    for name in targets:
+    for name in _targets(obj, variable):
         _set(obj[name])
     return obj
+
+
+def convert_to_template_units(ds: "xr.Dataset", template: dict[str, Any] | None) -> "xr.Dataset":
+    """Convert the variables `apply_cf_metadata` stamps to the dataset *template*'s units, before they are stamped.
+
+    A variable whose units measure the same quantity as the template's is converted to them. One
+    without units, in units of another quantity, or in unknown units that differ from the
+    template's is refused with a ValueError (`shared.units.convert_to_declared`). A categorical
+    dataset (one with ``flag_values``) is never converted: its values are class codes.
+    """
+    attrs = cf_attrs_from_template(template)
+    units = attrs.get("units")
+    if template is None or not isinstance(units, str) or "flag_values" in attrs:
+        return ds
+    from open_geo_service.shared.units import convert_to_declared
+
+    template_id = str(template.get("id", ""))
+    return ds.assign(
+        {
+            name: convert_to_declared(ds[name], units, template=template_id)
+            for name in _targets(ds, template.get("variable"))
+        }
+    )
+
+
+def _targets(ds: "xr.Dataset", variable: str | None) -> list[Any]:
+    """The template's variable when the dataset holds it, else every data variable."""
+    return [variable] if variable and variable in ds.data_vars else list(ds.data_vars)
 
 
 def validate_units(units: str) -> str | None:

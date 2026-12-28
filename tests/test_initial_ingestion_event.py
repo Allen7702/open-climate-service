@@ -30,7 +30,8 @@ _DATASET_ID = "rolling_precip"
 
 
 class _Plugin(BaseDatasetPlugin):
-    def __init__(self) -> None:
+    def __init__(self, units: str = "mm") -> None:
+        self.units = units
         self.available = ["2026-01-01", "2026-01-02"]
         self.fail = False
         self.on_fetch: Any = None
@@ -49,6 +50,7 @@ class _Plugin(BaseDatasetPlugin):
             np.full((2, 2), np.nan if period_id in self.empty else int(period_id[-2:]), dtype="float32"),
             dims=("y", "x"),
             coords={"y": [3.5, 2.5], "x": [1.5, 2.5]},
+            attrs={"units": self.units},
         )
         return normalize_period(data, variable="precip", period=period_id)
 

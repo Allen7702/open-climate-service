@@ -243,6 +243,7 @@ def test_plugins_dir_adds_root_to_sys_path_and_makes_modules_importable(
   sync:
     kind: static
   source_url: https://example.org/source
+  units: "1"
   ingestion:
     plugin: myplugin.source.Plugin
 """,
@@ -278,6 +279,7 @@ def test_plugins_dir_in_config_adds_to_bundled(monkeypatch: pytest.MonkeyPatch, 
   sync:
     kind: static
   source_url: https://example.org/source
+  units: "1"
   ingestion:
     plugin: mypackage.sources.Plugin
 """,
@@ -312,6 +314,7 @@ def test_plugins_dir_resolved_relative_to_config_file(monkeypatch: pytest.Monkey
   sync:
     kind: static
   source_url: https://example.org/source
+  units: "1"
   ingestion:
     plugin: mypackage.sources.Plugin
 """,
@@ -339,6 +342,7 @@ def test_plugins_dir_in_config_overrides_bundled_by_id(monkeypatch: pytest.Monke
   sync:
     kind: static
   source_url: https://example.org/source
+  units: "1"
   ingestion:
     plugin: mypackage.sources.Plugin
 """,

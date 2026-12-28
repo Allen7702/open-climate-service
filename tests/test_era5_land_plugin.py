@@ -1,20 +1,23 @@
 import asyncio
 import importlib
 import pathlib
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 import xarray as xr
 import yaml
-from xclim.core.units import units2pint
 
-from open_geo_service.plugins.rasters import era5_land_cds, era5_land_edh
+from open_geo_service import storage
+from open_geo_service.plugins.rasters import era5_heat, era5_land_cds, era5_land_edh
 from open_geo_service.plugins.rasters.era5_land_cds import (
     ERA5LandCDSDailyFromHourlyPlugin,
     ERA5LandCDSDailyRelHumPlugin,
 )
 from open_geo_service.plugins.rasters.era5_land_edh import ERA5LandEDHMonthlyFromDailyPlugin
+from open_geo_service.shared.branches import WRITE_BRANCH
+from open_geo_service.streaming.orchestrator import run_streaming_ingest_sync
 
 _CDS_BBOX = [28.0, -3.0, 29.5, -1.5]
 # Crosses the prime meridian, which the EDH store's 0-360 longitude axis wraps.
@@ -25,6 +28,7 @@ _SOURCE_ATTRS = {
     "t2m": {"units": "K", "GRIB_stepType": "instant"},
     "d2m": {"units": "K", "GRIB_stepType": "instant"},
     "tp": {"units": "m", "GRIB_stepType": "accum"},
+    "utci": {"units": "K"},
 }
 
 
@@ -49,59 +53,86 @@ def _edh_store(variable: str, end: str, daily_values: np.ndarray | None = None) 
     )
 
 
-# --- units: what a plugin labels its output must match what its template declares ------------
+# --- units: the ingest converts what a plugin returns to its template's units -------------
 
 
 def _era5_templates() -> list[dict[str, Any]]:
     rasters = pathlib.Path(era5_land_cds.__file__).parent
     templates: list[dict[str, Any]] = []
-    for name in ("era5_land_cds.yaml", "era5_land_edh.yaml"):
+    for name in ("era5_land_cds.yaml", "era5_land_edh.yaml", "era5_heat.yaml"):
         templates += yaml.safe_load((rasters / name).read_text(encoding="utf-8"))
     # A static template is produced by a workflow, not ingested by a plugin.
     return [template for template in templates if "ingestion" in template]
 
 
-@pytest.mark.parametrize("template", _era5_templates(), ids=lambda t: t["id"])
-def test_plugin_output_units_match_the_template(monkeypatch: pytest.MonkeyPatch, template: dict[str, Any]) -> None:
-    """The template's units are stamped on ingest, so a mismatch would only show for direct plugin use."""
+def _template(template_id: str) -> dict[str, Any]:
+    return next(template for template in _era5_templates() if template["id"] == template_id)
+
+
+def _plugin(template: dict[str, Any]) -> Any:
     module_name, class_name = template["ingestion"]["plugin"].rsplit(".", 1)
-    params = template["ingestion"]["params"]
-    if module_name.endswith("era5_land_cds"):
+    return getattr(importlib.import_module(module_name), class_name)(**template["ingestion"]["params"])
+
+
+def _ingest(template: dict[str, Any], period: str, bbox: list[float], tmp_path: Path) -> xr.DataArray:
+    """Ingest one period of a template, as a sync does, and return its stored variable."""
+    store_path = tmp_path / f"{template['id']}.icechunk"
+    run_streaming_ingest_sync(
+        plugin=_plugin(template),
+        params={},
+        dataset=template,
+        bbox=bbox,
+        start=period,
+        end=period,
+        store_path=store_path,
+        period_type=template["period_type"],
+    )
+    session = storage.open_repository(store_path).readonly_session(WRITE_BRANCH)
+    return xr.open_zarr(session.store, consolidated=False)[template["variable"]].load()
+
+
+@pytest.mark.parametrize("template", _era5_templates(), ids=lambda t: t["id"])
+def test_plugin_output_units_convert_to_the_template(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, template: dict[str, Any]
+) -> None:
+    """The ingest refuses units of another quantity, so each template must declare what its plugin can convert to."""
+    module = template["ingestion"]["plugin"].rsplit(".", 2)[1]
+    if module == "era5_land_cds":
         # One store holding every variable, as a plugin may read more than one (relative humidity).
-        store = xr.merge([_cds_store(variable, np.ones(49)) for variable in _SOURCE_ATTRS])
+        store = xr.merge([_cds_store(variable, np.ones(49)) for variable in ("t2m", "d2m", "tp")])
         monkeypatch.setattr(era5_land_cds, "_open_cds_zarr", lambda _url: store)
         period, bbox = "2020-01-01", _CDS_BBOX
+    elif module == "era5_heat":
+        store = _cds_store("utci", np.full(48, 300.0))
+        monkeypatch.setattr(era5_heat, "_open_cds_zarr", lambda _url: store)
+        period, bbox = "2020-01-01", _CDS_BBOX
     else:
-        store = _edh_store(params["variable"], "2020-01-31")
+        store = _edh_store(template["ingestion"]["params"]["variable"], "2020-01-31")
         monkeypatch.setattr(era5_land_edh, "_open_edh_zarr", lambda _url: store)
         period, bbox = "2020-01", _EDH_BBOX
-    plugin = getattr(importlib.import_module(module_name), class_name)(**params)
 
-    produced = plugin.fetch_period(period, bbox)[template["variable"]].attrs["units"]
-
-    assert units2pint(produced) == units2pint(template["units"]), f"{produced!r} vs {template['units']!r}"
+    assert _ingest(template, period, bbox, tmp_path).attrs["units"] == template["units"]
 
 
 # --- CDS: hourly to daily ----------------------------------------------------------------
 
 
-def test_cds_daily_temperature_is_the_mean_of_the_utc_day_in_celsius(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cds_daily_temperature_is_the_mean_of_the_utc_day_in_celsius(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     store = _cds_store("t2m", np.arange(48, dtype=float) + 273.15)
     monkeypatch.setattr(era5_land_cds, "_open_cds_zarr", lambda _url: store)
-    plugin = ERA5LandCDSDailyFromHourlyPlugin(
-        variable="t2m", temporal_aggregation="mean", unit_transform="kelvin_to_celsius"
-    )
 
-    day = plugin.fetch_period("2020-01-02", _CDS_BBOX)
+    day = _ingest(_template("era5land_temperature_daily"), "2020-01-02", _CDS_BBOX, tmp_path)
 
     assert dict(day.sizes) == {"t": 1, "y": 2, "x": 2}
     assert day.t.values[0] == np.datetime64("2020-01-02", "ns")
-    assert float(day.t2m.mean()) == pytest.approx(35.5)  # hours 24..47
-    assert day.t2m.attrs["units"] == "degC"
+    assert float(day.mean()) == pytest.approx(35.5)  # hours 24..47
+    assert day.attrs["units"] == "degC"
     assert day.y.values.tolist() == [-2.0, -2.5]  # north-up
 
 
-def test_cds_daily_precipitation_sums_the_hours_in_mm(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cds_daily_precipitation_sums_the_hours_in_mm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A cell with no data in any hour, such as the sea, stays no-data, while a dry cell is 0 mm."""
     store = _cds_store("tp", np.full(48, 0.001))  # 1 mm every hour
     tp = store.tp.values
@@ -109,14 +140,19 @@ def test_cds_daily_precipitation_sums_the_hours_in_mm(monkeypatch: pytest.Monkey
     tp[1:13, 0, 1] = np.nan  # (-2.5, 29.0): the first 12 hours of the day missing
     tp[:, 1, 0] = 0.0  # (-2.0, 28.5): dry
     monkeypatch.setattr(era5_land_cds, "_open_cds_zarr", lambda _url: store)
-    plugin = ERA5LandCDSDailyFromHourlyPlugin(variable="tp", temporal_aggregation="sum", unit_transform="metres_to_mm")
 
-    day = plugin.fetch_period("2020-01-01", _CDS_BBOX).tp.isel(t=0)
+    day = _ingest(_template("era5land_precipitation_daily"), "2020-01-01", _CDS_BBOX, tmp_path).isel(t=0)
 
     assert np.isnan(float(day.sel(y=-2.5, x=28.5)))
     assert float(day.sel(y=-2.5, x=29.0)) == pytest.approx(12.0)
     assert float(day.sel(y=-2.0, x=28.5)) == 0.0
     assert float(day.sel(y=-2.0, x=29.0)) == pytest.approx(24.0)
+    assert day.attrs["units"] == "mm"
+
+    # Declared as a rate, the day's total in metres would be relabelled 1000 times too small.
+    as_rate = {**_template("era5land_precipitation_daily"), "units": "mm/d"}
+    with pytest.raises(ValueError, match="tp is in 'm', .* from the 'mm/d' dataset template"):
+        _ingest(as_rate, "2020-01-01", _CDS_BBOX, tmp_path / "as_rate")
 
 
 def test_cds_daily_precipitation_runs_from_0100_through_the_next_midnight(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,13 +163,13 @@ def test_cds_daily_precipitation_runs_from_0100_through_the_next_midnight(monkey
     hourly[24] = 0.004  # 2020-01-02 00:00: the last hour of 2020-01-01
     store = _cds_store("tp", hourly)
     monkeypatch.setattr(era5_land_cds, "_open_cds_zarr", lambda _url: store)
-    plugin = ERA5LandCDSDailyFromHourlyPlugin(variable="tp", temporal_aggregation="sum", unit_transform="metres_to_mm")
+    plugin = ERA5LandCDSDailyFromHourlyPlugin(variable="tp", temporal_aggregation="sum")
 
     day = plugin.fetch_period("2020-01-01", _CDS_BBOX)
 
     assert day.sizes["t"] == 1
     assert day.t.values[0] == np.datetime64("2020-01-01", "ns")
-    assert float(day.tp.mean()) == pytest.approx(6.0)
+    assert float(day.tp.mean()) == pytest.approx(0.006)  # in the store's metres
 
 
 @pytest.mark.parametrize(
@@ -165,9 +201,14 @@ def test_cds_rejects_an_unknown_aggregation() -> None:
         ERA5LandCDSDailyFromHourlyPlugin(variable="t2m", temporal_aggregation="median")
 
 
-def test_cds_rejects_an_unknown_unit_transform() -> None:
-    with pytest.raises(ValueError, match="unit_transform"):
-        ERA5LandCDSDailyFromHourlyPlugin(variable="t2m", temporal_aggregation="mean", unit_transform="fahrenheit")
+@pytest.mark.parametrize("template", _era5_templates(), ids=lambda t: t["id"])
+def test_a_left_over_unit_transform_is_refused(template: dict[str, Any]) -> None:
+    """Instance templates copied from an older core still carry it; the template's units replace it."""
+    template = {**template, "ingestion": {**template["ingestion"]}}
+    template["ingestion"]["params"] = {**template["ingestion"]["params"], "unit_transform": "kelvin_to_celsius"}
+
+    with pytest.raises(ValueError, match="unit_transform is no longer a plugin parameter"):
+        _plugin(template)
 
 
 def _cds_humidity_store(temperature: np.ndarray, dewpoint: np.ndarray) -> xr.Dataset:
@@ -224,24 +265,22 @@ def test_cds_daily_relative_humidity_rejects_a_sum() -> None:
 # --- EDH: daily to monthly ---------------------------------------------------------------
 
 
-def test_edh_monthly_temperature_is_the_mean_of_daily_means(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_edh_monthly_temperature_is_the_mean_of_daily_means(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     store = _edh_store("t2m", "2020-02-29", np.arange(60, dtype=float) + 273.15)
     monkeypatch.setattr(era5_land_edh, "_open_edh_zarr", lambda _url: store)
-    plugin = ERA5LandEDHMonthlyFromDailyPlugin(
-        variable="t2m", temporal_aggregation="mean", unit_transform="kelvin_to_celsius"
-    )
+    template = _template("era5land_temperature_monthly")
 
-    january = plugin.fetch_period("2020-01", _EDH_BBOX)
-    february = plugin.fetch_period("2020-02", _EDH_BBOX)
+    january = _ingest(template, "2020-01", _EDH_BBOX, tmp_path / "january")
+    february = _ingest(template, "2020-02", _EDH_BBOX, tmp_path / "february")
 
     assert january.sizes["t"] == 1
     assert january.t.values[0] == np.datetime64("2020-01-01", "ns")
-    assert float(january.t2m.mean()) == pytest.approx(15.0)  # days 0..30
-    assert float(february.t2m.mean()) == pytest.approx(45.0)  # days 31..59
-    assert january.t2m.attrs["units"] == "degC"
+    assert float(january.mean()) == pytest.approx(15.0)  # days 0..30
+    assert float(february.mean()) == pytest.approx(45.0)  # days 31..59
+    assert january.attrs["units"] == "degC"
 
 
-def test_edh_monthly_precipitation_is_the_months_total(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_edh_monthly_precipitation_is_the_months_total(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A cell with no data on any day, such as the sea, stays no-data, while a dry cell is 0 mm."""
     store = _edh_store("tp", "2020-02-29", np.full(60, 0.002))  # 2 mm every day
     tp = store.tp.values
@@ -249,10 +288,10 @@ def test_edh_monthly_precipitation_is_the_months_total(monkeypatch: pytest.Monke
     tp[:10, 0, 3] = np.nan  # (10.0, -0.5): the first 10 days of January missing
     tp[:, 1, 0] = 0.0  # (9.5, 0.0): dry
     monkeypatch.setattr(era5_land_edh, "_open_edh_zarr", lambda _url: store)
-    plugin = ERA5LandEDHMonthlyFromDailyPlugin(variable="tp", temporal_aggregation="sum", unit_transform="metres_to_mm")
+    template = _template("era5land_precipitation_monthly")
 
-    january = plugin.fetch_period("2020-01", _EDH_BBOX).tp.isel(t=0)
-    february = plugin.fetch_period("2020-02", _EDH_BBOX).tp.isel(t=0)
+    january = _ingest(template, "2020-01", _EDH_BBOX, tmp_path / "january").isel(t=0)
+    february = _ingest(template, "2020-02", _EDH_BBOX, tmp_path / "february").isel(t=0)
 
     # On the values: bottleneck's mean is wrong on the summed array's transposed strides.
     assert float(january.sel(y=10.0, x=0.5)) == pytest.approx(62.0)

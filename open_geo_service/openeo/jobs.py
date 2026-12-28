@@ -2161,26 +2161,16 @@ def _reject_incompatible_template_units(ds: Any, variable: str, cf_attrs: dict[s
     declared = declared.strip()
     if declared == produced:
         return
-    from open_geo_service.shared.import_lock import IMPORT_LOCK
+    from open_geo_service.shared.units import compare_units
 
-    try:
-        with IMPORT_LOCK:  # see shared/import_lock (CLIM-1549)
-            from xclim.core.units import units2pint
-    except ImportError:
-        return  # client-only install; validate_units() makes the same allowance
-    try:
-        declared_unit = units2pint(declared)
-        produced_unit = units2pint(produced)
-    except Exception:  # noqa: BLE001 — an unparseable unit is validate_units()' problem, not ours
+    # An unparseable unit is validate_units()' problem, not ours.
+    relation = compare_units(produced, declared)
+    if relation is None or relation == "same":
         return
-    if declared_unit == produced_unit:
-        return
-    if declared_unit.dimensionality != produced_unit.dimensionality:
+    if relation == "different":
         raise ValueError(
             f"dataset template declares units '{declared or 'dimensionless'}' but the result carries "
-            f"'{produced}', which measures a different quantity "
-            f"({declared_unit.dimensionality or 'dimensionless'} vs "
-            f"{produced_unit.dimensionality or 'dimensionless'}). Publishing would relabel the values "
+            f"'{produced}', which measures a different quantity. Publishing would relabel the values "
             "rather than convert them. Use a template whose units match the process output (a relative "
             "anomaly is a percentage, not the observed variable's unit)."
         )

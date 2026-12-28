@@ -42,4 +42,5 @@ class CopDEMPlugin(BaseDatasetPlugin):
         ds = ds.rio.write_crs("EPSG:4326")
         # No period, so no time axis is added.
         ds = normalize_period(ds, source_variable="dsm", variable="elevation", bbox=bbox)
+        ds["elevation"].attrs["units"] = "m"
         return ds.load()

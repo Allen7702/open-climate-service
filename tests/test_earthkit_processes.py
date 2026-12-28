@@ -143,7 +143,7 @@ def test_kelvin_input_passes_through() -> None:
 
 
 def test_celsius_input_is_converted_not_refused() -> None:
-    """Our stores are degC (ERA5-Land applies kelvin_to_celsius at ingest); earthkit wants K."""
+    """Our stores are degC (ERA5-Land converts K to degC at ingest); earthkit wants K."""
     func = _process("relative_humidity_from_dewpoint")
     kelvin = func(t=_cube(293.15, "K"), td=_cube(283.15, "K"))  # type: ignore[operator]
     celsius = func(t=_cube(20.0, "degC"), td=_cube(10.0, "degC"))  # type: ignore[operator]

@@ -1,30 +1,13 @@
-"""Unit conversion transforms: named functions for common unit conversions."""
+"""Unit labelling for ingested variables: accumulated amounts and the rates they become."""
 
 import logging
 from typing import Any
 
 import xarray as xr
 
+from open_geo_service.shared.import_lock import IMPORT_LOCK
+
 logger = logging.getLogger(__name__)
-
-
-def _apply(ds: xr.Dataset, dataset: dict[str, Any], *, scale: float, offset: float, units: str) -> xr.Dataset:
-    varname = dataset["variable"]
-    da = ds[varname]
-    converted = da * scale + offset if scale != 1.0 else da + offset
-    return ds.assign({varname: converted.assign_attrs({**da.attrs, "units": units})})
-
-
-def kelvin_to_celsius(ds: xr.Dataset, dataset: dict[str, Any]) -> xr.Dataset:
-    """Convert the dataset variable from Kelvin to degrees Celsius."""
-    logger.info("Converting '%s' from K to °C", dataset["variable"])
-    return _apply(ds, dataset, scale=1.0, offset=-273.15, units="degC")
-
-
-def metres_to_mm(ds: xr.Dataset, dataset: dict[str, Any]) -> xr.Dataset:
-    """Convert the dataset variable from metres to millimetres."""
-    logger.info("Converting '%s' from m to mm", dataset["variable"])
-    return _apply(ds, dataset, scale=1000.0, offset=0.0, units="mm")
 
 
 def is_accumulated(da: xr.DataArray) -> bool:
@@ -45,8 +28,9 @@ def amount_as_rate(ds: xr.Dataset, variable: str, per: str) -> xr.Dataset:
     are missing, unparseable (``m of water equivalent``) or already a rate (``kg m-2 s-1``) are
     returned unchanged, since appending ``per`` to them would not describe the values.
     """
-    from xclim.core.units import units as registry
-    from xclim.core.units import units2pint
+    with IMPORT_LOCK:
+        from xclim.core.units import units as registry
+        from xclim.core.units import units2pint
 
     da = ds[variable]
     units = da.attrs.get("units")
@@ -64,3 +48,12 @@ def amount_as_rate(ds: xr.Dataset, variable: str, per: str) -> xr.Dataset:
         if dimensionality == power or set(dimensionality) == {"[time]"}:
             return ds
     return ds.assign({variable: da.assign_attrs(units=f"{units} {per}-1")})
+
+
+def reject_unit_transform(params: dict[str, Any]) -> None:
+    """Refuse the ``unit_transform`` parameter ERA5 dataset templates once took, rather than ignore it."""
+    if "unit_transform" in params:
+        raise ValueError(
+            "unit_transform is no longer a plugin parameter: the ingest converts to the dataset template's "
+            "units, so declaring them in 'units' is enough"
+        )

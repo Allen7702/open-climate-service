@@ -214,14 +214,18 @@ def test_every_built_in_template_has_a_description() -> None:
     assert missing == []
 
 
-def test_a_template_that_fetches_data_must_name_its_source_page() -> None:
-    """Its STAC collection is a Portolan mirror, which must link the original source (`via`)."""
+def test_a_template_that_fetches_data_must_name_its_source_page_and_units() -> None:
+    """Its STAC collection is a Portolan mirror, which must link the original source (`via`), and
+    its units are what the ingest converts the fetched values to."""
     template = _template(sync={"kind": "temporal"}, ingestion={"plugin": "some.Plugin"}, license="CC-BY-4.0")
 
     with pytest.raises(ValueError, match="must define 'source_url'"):
         registry._validate_dataset_template(template, source="fetched.yaml")
+    template["source_url"] = "https://example.org"
+    with pytest.raises(ValueError, match="must define 'units'"):
+        registry._validate_dataset_template(template, source="fetched.yaml")
 
-    registry._validate_dataset_template({**template, "source_url": "https://example.org"}, source="fetched.yaml")
+    registry._validate_dataset_template({**template, "units": "1"}, source="fetched.yaml")
 
 
 def test_a_derived_template_needs_no_source_page() -> None:

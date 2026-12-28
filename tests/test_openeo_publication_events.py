@@ -1068,7 +1068,7 @@ def test_the_dataset_shows_its_provenance_and_names_an_input_synced_since(
     from tests.test_initial_ingestion_event import _Plugin
 
     source = "chirps3_precipitation_daily"
-    plugin = _Plugin()
+    plugin = _Plugin(units="mm/d")  # as the managed instance's template declares
     monkeypatch.setattr(ingestion_services, "_load_streaming_plugin", lambda *args, **kwargs: plugin)
     monkeypatch.setattr("open_geo_service.shared.plugin_loader.instantiate_plugin", lambda *a, **k: plugin)
     input_artifact = ingestion_services.create_artifact(

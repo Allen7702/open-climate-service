@@ -336,20 +336,20 @@ def test_orchestrator_uses_plugin_crs_attr_as_inference_fallback(
 
 
 class _PlaceholderAttrsPlugin(_FakePlugin):
-    """Emits the kind of generic/placeholder CF attrs GRIB & unit-conversions leave behind."""
+    """Emits a placeholder standard name, as GRIB leaves behind, and another spelling of the template's units."""
 
     async def fetch_period(self, period_id: str, bbox: list[float], **params: Any) -> xr.Dataset:
         ds = await super().fetch_period(period_id, bbox, **params)
-        ds["precip"].attrs.update({"units": "mm", "standard_name": "unknown"})
+        ds["precip"].attrs.update({"units": "mm/day", "standard_name": "unknown"})
         return ds
 
 
 def test_orchestrator_stamps_cf_attrs_from_template(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The template is authoritative: its CF fields overwrite placeholder source attrs (#280).
 
-    The source variable arrives with a dimensionally-generic ``units='mm'`` and a placeholder
-    ``standard_name='unknown'``; the template declares the rate ``mm/d`` and the real
-    standard name, which must win on disk so xclim-style unit checks pass.
+    The source variable arrives with ``units='mm/day'`` and a placeholder
+    ``standard_name='unknown'``; the template declares ``mm/d`` and the real standard name,
+    which must win on disk so xclim-style unit checks pass.
     """
     store_path = tmp_path / "streaming-store.zarr"
     repo = _FakeRepo(str(store_path))
@@ -382,7 +382,7 @@ def test_orchestrator_stamps_cf_attrs_from_template(monkeypatch: pytest.MonkeyPa
     written = xr.open_zarr(store_path, consolidated=False)
     try:
         attrs = written["precip"].attrs
-        assert attrs.get("units") == "mm/d"  # template rate overrides source 'mm'
+        assert attrs.get("units") == "mm/d"  # the template's spelling
         assert attrs.get("standard_name") == "lwe_precipitation_rate"  # overrides 'unknown'
         assert attrs.get("cell_methods") == "time: mean"
     finally:
@@ -394,6 +394,7 @@ class _WithQualityPlugin(_FakePlugin):
 
     async def fetch_period(self, period_id: str, bbox: list[float], **params: Any) -> xr.Dataset:
         ds = await super().fetch_period(period_id, bbox, **params)
+        ds["precip"].attrs["units"] = "mm/d"
         ds["quality"] = ds["precip"].copy(deep=True)
         ds["quality"].attrs = {"long_name": "Retrieval quality", "standard_name": "status_flag"}
         return ds

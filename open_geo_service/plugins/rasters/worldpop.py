@@ -203,7 +203,9 @@ class WorldPopYearlyPlugin(BaseDatasetPlugin):
         # value for unpopulated / ocean cells. No bbox clip: WorldPop publishes one
         # GeoTIFF per country, so we ingest the whole country rather than crop it to
         # the instance extent.
-        return normalize_period(da, variable=self.variant.output_variable, period=period_id, nodata=_WORLDPOP_NODATA)
+        ds = normalize_period(da, variable=self.variant.output_variable, period=period_id, nodata=_WORLDPOP_NODATA)
+        ds[self.variant.output_variable].attrs["units"] = "people"  # the GeoTIFF states none
+        return ds
 
 
 class WorldPopAgeSexYearlyPlugin(BaseDatasetPlugin):
@@ -260,6 +262,7 @@ class WorldPopAgeSexYearlyPlugin(BaseDatasetPlugin):
         population = xr.concat(sex_cubes, dim="sex").assign_coords(sex=list(_SEX_TOKENS))
         ds = population.to_dataset(name="population").rio.write_crs("EPSG:4326")
         ds = ds.where(ds != _WORLDPOP_NODATA)  # mask the sentinel (lazy)
+        ds["population"].attrs["units"] = "people"  # the GeoTIFFs state none
         return ds.expand_dims(t=[np.datetime64(str(year))])  # type: ignore[no-any-return]
 
 

@@ -49,6 +49,7 @@ def test_accepts_a_future_template(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
   sync:
     kind: temporal
   source_url: https://example.org/source
+  units: "1"
   ingestion:
     plugin: does.not.matter.ForTemplateValidation
 """,
@@ -109,6 +110,7 @@ def test_rejects_an_unsupported_direction(monkeypatch: pytest.MonkeyPatch, tmp_p
   sync:
     kind: temporal
   source_url: https://example.org/source
+  units: "1"
   ingestion:
     plugin: a.b.C
 """,
@@ -274,6 +276,7 @@ def fetched_climatology(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
   sync:
     kind: static
   source_url: https://example.org/source
+  units: "1"
   license: CC-BY-4.0
   ingestion:
     plugin: tests.test_forecast_ingest_range.DailyNormalPlugin

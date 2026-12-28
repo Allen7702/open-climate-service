@@ -25,7 +25,6 @@
     params:
       variable: t2m
       temporal_aggregation: mean
-      unit_transform: kelvin_to_celsius
   units: degC
   cell_methods: "time: mean"
   resolution: 9 km x 9 km
@@ -65,7 +64,6 @@
     params:
       variable: t2m
       temporal_aggregation: min
-      unit_transform: kelvin_to_celsius
   units: degC
   cell_methods: "time: minimum"
   resolution: 9 km x 9 km
@@ -105,7 +103,6 @@
     params:
       variable: t2m
       temporal_aggregation: max
-      unit_transform: kelvin_to_celsius
   units: degC
   cell_methods: "time: maximum"
   resolution: 9 km x 9 km
@@ -145,7 +142,6 @@
     params:
       variable: d2m
       temporal_aggregation: mean
-      unit_transform: kelvin_to_celsius
   units: degC
   cell_methods: "time: mean"
   resolution: 9 km x 9 km
@@ -187,7 +183,6 @@
     params:
       variable: tp
       temporal_aggregation: sum
-      unit_transform: metres_to_mm
   # The hourly ARCO precipitation variable is already de-accumulated, so the day's total is the
   # sum of its hours.
   units: mm

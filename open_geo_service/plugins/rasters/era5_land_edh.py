@@ -16,23 +16,17 @@ from open_geo_service.shared.raster_contract import normalize_y_direction
 from open_geo_service.shared.time import daily_period_ids, monthly_period_ids
 from open_geo_service.shared.zarr import DEFAULT_MAX_CACHE_BYTES, CachedTimeSeriesZarr
 from open_geo_service.streaming import BaseDatasetPlugin, normalize_period
-from open_geo_service.transforms.unit_conversion import (
-    amount_as_rate,
-    is_accumulated,
-    kelvin_to_celsius,
-    metres_to_mm,
-)
+from open_geo_service.transforms.unit_conversion import amount_as_rate, is_accumulated, reject_unit_transform
 
 _EDH_DAILY_URL = "https://data.earthdatahub.destine.eu/era5/era5-land-daily-utc-v1.zarr"
 _EDH_TIME_DIM = "valid_time"
-_UNIT_TRANSFORMS = {
-    "kelvin_to_celsius": kelvin_to_celsius,
-    "metres_to_mm": metres_to_mm,
-}
 
 
 class ERA5LandEDHDailyPlugin(BaseDatasetPlugin):
-    """Read one variable from the Earth Data Hub daily ERA5-Land Zarr store."""
+    """Read one variable from the Earth Data Hub daily ERA5-Land Zarr store.
+
+    Values keep the store's units; the ingest converts them to the template's.
+    """
 
     max_concurrency = 1
     commit_batch_size = 30
@@ -41,16 +35,12 @@ class ERA5LandEDHDailyPlugin(BaseDatasetPlugin):
         self,
         variable: str,
         zarr_url: str = _EDH_DAILY_URL,
-        unit_transform: str | None = None,
         max_cache_bytes: int = DEFAULT_MAX_CACHE_BYTES,
         chunks_per_read: int = 5,
         **kwargs: Any,
     ) -> None:
-        if unit_transform and unit_transform not in _UNIT_TRANSFORMS:
-            raise ValueError(f"Unknown unit_transform {unit_transform!r}; expected one of {list(_UNIT_TRANSFORMS)}")
-
+        reject_unit_transform(kwargs)
         self.variable = variable
-        self.unit_transform = unit_transform
 
         self._zarr = CachedTimeSeriesZarr(
             zarr_url,
@@ -89,11 +79,7 @@ class ERA5LandEDHDailyPlugin(BaseDatasetPlugin):
         ds = ds.assign_coords(longitude=((ds.longitude + 180) % 360) - 180).sortby("longitude")
         ds = ds.rio.write_crs("EPSG:4326")
         ds = normalize_period(ds, variable=self.variable, bbox=list(bbox), time_dim=_EDH_TIME_DIM)
-        ds = normalize_y_direction(ds)
-        if not self.unit_transform or self.unit_transform == "none":
-            return ds
-        transform = _UNIT_TRANSFORMS[self.unit_transform]
-        return transform(ds, {"variable": self.variable})
+        return normalize_y_direction(ds)
 
     def _fetch_cutoff(self) -> date:
         if self._cached_cutoff is None:

@@ -31,7 +31,12 @@ import xarray as xr
 
 from open_geo_service import storage
 from open_geo_service.shared.branches import WRITE_BRANCH
-from open_geo_service.shared.cf import apply_cf_metadata, cf_attrs_from_template, store_attrs_from_template
+from open_geo_service.shared.cf import (
+    apply_cf_metadata,
+    cf_attrs_from_template,
+    convert_to_template_units,
+    store_attrs_from_template,
+)
 from open_geo_service.shared.crs import write_spatial_ref
 from open_geo_service.shared.missing import all_values_missing, nodata_of
 from open_geo_service.shared.provisional import FETCHED_AT, FETCHED_AT_ENCODING
@@ -325,10 +330,10 @@ async def run_streaming_ingest(
     last_kind = ""
     # CF attributes (units / standard_name / cell_methods) declared on the template,
     # stamped onto each written period so the store is CF-compliant on disk (#280).
-    # The template is authoritative for the fields it declares, so we overwrite any
-    # generic or placeholder value the source/transform left behind (e.g. GRIB's
-    # standard_name="unknown", or a unit conversion's dimensionally-generic "mm" for
-    # what the template declares as a rate "mm/d"). Fields the template omits are kept.
+    # Each period is first converted to the template's units where its own measure the same
+    # quantity; the stamping then overwrites any generic or placeholder value the source left
+    # behind (e.g. GRIB's standard_name="unknown", or an amount per step "mm" for what the
+    # template declares as a rate "mm/d"). Fields the template omits are kept.
     cf_attrs = cf_attrs_from_template(dataset)
     template_variable = (dataset or {}).get("variable")
 
@@ -478,6 +483,8 @@ async def run_streaming_ingest(
                     elif empty_tail:
                         tail_ended = True
 
+                # Before _strip_cf_encoding, so a converted no-data sentinel becomes NaN, not a value.
+                ds = convert_to_template_units(ds, dataset)
                 _strip_cf_encoding(ds, period_type, time_dim=spec.time_dim)
                 apply_cf_metadata(ds, cf_attrs, variable=template_variable, overwrite=True)
                 # Under one name in every store, so a finished ingest need not rewrite it to add it.
@@ -717,6 +724,9 @@ def run_static_ingest_sync(
             spec = _grid_spec_from_dataset(
                 ds, time_dim="t", x_dim=x_dim, y_dim=y_dim, crs=prepared.crs, dataset=dataset
             )
+            cf_attrs = cf_attrs_from_template(dataset)
+            # Before the fill values are read: a converted variable's sentinel becomes NaN.
+            ds = convert_to_template_units(ds, dataset)
             # Written once and never appended to, so each variable keeps its fill value: an integer
             # raster's no-data sentinel (255, say) would otherwise be stored as an ordinary value.
             fills = {
@@ -726,9 +736,7 @@ def run_static_ingest_sync(
             for name, fill in fills.items():
                 if fill is not None:
                     ds[name].encoding["_FillValue"] = fill
-            apply_cf_metadata(
-                ds, cf_attrs_from_template(dataset), variable=(dataset or {}).get("variable"), overwrite=True
-            )
+            apply_cf_metadata(ds, cf_attrs, variable=(dataset or {}).get("variable"), overwrite=True)
             _check_cancelled()
             session = storage.open_or_create_repository(store_path).writable_session(branch)
             ds.to_zarr(session.store, mode="w", zarr_format=3)

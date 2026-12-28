@@ -460,7 +460,7 @@ class DryDaysPlugin:
     def fetch_period(self, period_id: str, bbox: list[float], **params: object) -> xr.Dataset:
         values = {"2025-01-01": [[0.0, 4.0], [0.0, np.nan]], "2025-01-02": [[2.0, 0.0], [6.0, 0.0]]}[period_id]
         return xr.Dataset(
-            {"precip": (("t", "y", "x"), np.array([values], dtype="float32"))},
+            {"precip": (("t", "y", "x"), np.array([values], dtype="float32"), {"units": "mm"})},
             coords={"t": [np.datetime64(period_id, "ns")], "y": [3.0, 1.0], "x": [1.0, 3.0]},
         )
 
@@ -486,6 +486,7 @@ def test_an_ingested_collection_publishes_measured_band_statistics(
         "period_type": "daily",
         "sync": {"kind": "temporal"},
         "source_url": "https://example.org/source",
+        "units": "mm",
         "ingestion": {"plugin": "tests.test_stac.DryDaysPlugin"},
         # As ERA5-Land precipitation does, to draw dry cells transparent.
         "display": {"colormap": "blues", "nodata": 0.0},

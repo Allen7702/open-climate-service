@@ -223,6 +223,7 @@ def test_template_validation_accepts_dekadal_and_rejects_an_unsupported_cadence(
         "sync": {"kind": "temporal"},
         "ingestion": {"plugin": "pkg.Cls"},
         "source_url": "https://example.org/source",
+        "units": "1",
     }
     _validate_dataset_template({**base, "period_type": "dekadal"}, source="t.yaml")
 
@@ -347,6 +348,7 @@ def test_period_type_is_required_unless_the_dataset_is_static() -> None:
         "sync": {"kind": "temporal"},
         "ingestion": {"plugin": "p.C"},
         "source_url": "https://example.org/source",
+        "units": "1",
     }
     with pytest.raises(ValueError, match="must define period_type"):
         _validate_dataset_template(temporal, source="t.yaml")
@@ -367,6 +369,7 @@ def test_quarterly_template_is_rejected_at_registration() -> None:
                 "ingestion": {"plugin": "p.C"},
                 "period_type": "quarterly",
                 "source_url": "https://example.org/source",
+                "units": "1",
             },
             source="t.yaml",
         )
