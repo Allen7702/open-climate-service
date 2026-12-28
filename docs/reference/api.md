@@ -67,7 +67,7 @@ bounding box.
 | `dataset_id` | required | The data source, as listed at `GET /data-sources` |
 | `start` | none | First period to ingest. Required for a historical dataset; may be left out for a forecast (`temporal_direction: future`, from now), a climatology (its whole reference period) or a table (its source's first period) |
 | `end` | latest | Last period to ingest. Left out, the latest period the source has, or the end of a climatology's reference period |
-| `overwrite` | `false` | Rebuild the store rather than add to it |
+| `overwrite` | `false` | Rebuild the store rather than add to it. A published dataset is rebuilt over at least the range it holds, never a shorter one; to keep a shorter range, delete the dataset and ingest it again |
 | `publish` | `true` | Publish the resulting version |
 
 Periods are written in the data source's period format (`2024-01-01`, `2024-01`, `2024`). Every
@@ -172,7 +172,7 @@ A request that cannot run answers with a message that says why:
 | --- | --- |
 | `400` | The request or the data source cannot work: a required `start` left out, a data source with no plugin that loads, a missing spatial or configuration input |
 | `404` | No data source with that id, or no extent configured |
-| `409` | The source cannot serve the requested range (no data, periods out of order or with gaps), another write of the same store is running, or a raster or vector data source shares its id with a table |
+| `409` | The source cannot serve the requested range (no data, periods out of order or with gaps), an `overwrite` would shorten a published dataset, another write of the same store is running, or a raster or vector data source shares its id with a table |
 | `502` | The data provider failed, could not be reached, or the instance lacks access to it |
 | `504` | The HTTP client reports that the provider did not answer in time. A remote Zarr read that runs past its overall five-minute limit is still a `500`: that limit raises the same error as Open Geo Service's own locks, so it is not taken for the provider's |
 | `503` | The server is a reader (`role: reader`), which refuses every write |

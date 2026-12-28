@@ -1532,22 +1532,6 @@ def complete_managed_publication(job_id: str, snapshot_id: str) -> OpenEOJobReco
     return store_update_job(job_id, _complete)
 
 
-def _coverage_point(label: str | None) -> Any:
-    """A coverage boundary as the start of its period, or None when the label names no date.
-
-    Parsed as a period, so a dataset published with dates (``2025-12-29``) and rewritten with
-    periods (``2026-W01``) compares by when they start, not by their text.
-    """
-    from open_geo_service.shared.time import parse_period_string_to_datetime
-
-    if label is None:
-        return None
-    try:
-        return parse_period_string_to_datetime(label)
-    except (ValueError, TypeError):
-        return None
-
-
 def _period_coverage(coverage: Any, ds: Any, t_dim: str | None, period_type: str | None) -> Any:
     """*coverage* with its time bounds as *period_type* periods (``2026-07``), as ingestion records them.
 
@@ -1613,6 +1597,7 @@ def _refuse_coverage_shrink(record: Any) -> None:
     saving: retrying the same graph would shrink it the same way.
     """
     from open_geo_service.ingestions import services as ingestion_services
+    from open_geo_service.ingestions.ingest_range import shortened_side
     from open_geo_service.ingestions.schemas import PublicationStatus
 
     if record.path is None:
@@ -1630,26 +1615,21 @@ def _refuse_coverage_shrink(record: Any) -> None:
         return
     held = published[-1].coverage.temporal
     new = record.coverage.temporal
-    pairs = (("starts", held.start, new.start, 1), ("ends", held.end, new.end, -1))
-    for side, held_label, new_label, direction in pairs:
-        if held_label is None:
-            continue  # nothing published at this boundary to protect
-        if new_label is None:
+    for side, held_label, new_label in (("starts", held.start, new.start), ("ends", held.end, new.end)):
+        if held_label is not None and new_label is None:
             raise ValueError(
                 f"Refusing to rewrite published dataset '{record.dataset_id}': it holds {held.start} to "
                 f"{held.end}, but the result has no temporal coverage to compare (it {side} nowhere), and a "
                 "rewrite replaces the whole store. Publish a result over the full range, or to a new dataset_id"
             )
-        held_at, new_at = _coverage_point(held_label), _coverage_point(new_label)
-        # By when they start where both name a date; otherwise (ordinal days) as text, as in sync.
-        later = (new_at > held_at) if held_at is not None and new_at is not None else (new_label > held_label)
-        earlier = (new_at < held_at) if held_at is not None and new_at is not None else (new_label < held_label)
-        if (direction == 1 and later) or (direction == -1 and earlier):
-            raise ValueError(
-                f"Refusing to rewrite published dataset '{record.dataset_id}': the result {side} at {new_label}, "
-                f"but the dataset holds {held.start} to {held.end}, and a rewrite replaces the whole store. "
-                "Compute the full range (not only the updated periods), or publish to a new dataset_id"
-            )
+    shortened = shortened_side(held.start, held.end, new.start, new.end)
+    if shortened is not None:
+        raise ValueError(
+            f"Refusing to rewrite published dataset '{record.dataset_id}': the result {shortened} at "
+            f"{new.start if shortened == 'starts' else new.end}, but the dataset holds {held.start} to {held.end}, "
+            "and a rewrite replaces the whole store. "
+            "Compute the full range (not only the updated periods), or publish to a new dataset_id"
+        )
 
 
 def _plan_publication(job_id: str, publication: ManagedPublication) -> None:

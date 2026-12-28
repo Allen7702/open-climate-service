@@ -10,7 +10,7 @@ from open_geo_service import storage
 from open_geo_service.extents.services import get_extent_or_404
 from open_geo_service.ingestions import access, deletion, services
 from open_geo_service.ingestions.access_policy import DatasetAccess
-from open_geo_service.ingestions.ingest_range import ensure_start_given
+from open_geo_service.ingestions.ingest_range import ensure_not_shortened, ensure_start_given
 from open_geo_service.ingestions.job_submission import INGESTION_JOB_HREF_BASE, prefers_async, submit_sync_job
 from open_geo_service.ingestions.schemas import (
     CreateIngestionRequest,
@@ -108,7 +108,9 @@ def create_ingestion(
         # through the job record, so a non-ingestable template would be accepted with 202 and
         # then fail — logging a traceback for what is a client mistake, and hiding the reason
         # from the response that was supposed to carry it (CLIM-912).
-        ensure_start_given(_ingestable_template_or_404(request.dataset_id), request.start)
+        template = _ingestable_template_or_404(request.dataset_id)
+        ensure_start_given(template, request.start)
+        ensure_not_shortened(template, request.start, request.end, overwrite=request.overwrite)
         get_extent_or_404()
 
         from open_geo_service.ingestions.processes import execute_ingestion
@@ -127,6 +129,7 @@ def create_ingestion(
 
     dataset = _ingestable_template_or_404(request.dataset_id)
     ensure_start_given(dataset, request.start)
+    ensure_not_shortened(dataset, request.start, request.end, overwrite=request.overwrite)
     get_extent_or_404()  # refuse before any work, as the async branch does
     artifact, events = ingest_dataset(
         dataset=dataset,
