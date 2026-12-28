@@ -39,7 +39,7 @@ export type Collection = {
     links?: StacLink[]
     renders?: { default?: Render }
     'cube:dimensions'?: Record<string, Dimension>
-    'cube:variables'?: Record<string, { type?: string; unit?: string }>
+    'cube:variables'?: Record<string, { type?: string; unit?: string; dimensions?: string[] }>
     'proj:code'?: string
     'table:row_count'?: number
     'table:primary_geometry'?: string

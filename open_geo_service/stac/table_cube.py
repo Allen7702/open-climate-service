@@ -49,13 +49,15 @@ def table_cube(
                 {"type": "other", "values": [_json_value(value) for value in listed[name]]}, declared, name
             )
 
+    # A feature's name depends on the feature alone, which is how a client tells it from other columns.
+    name_column = declared.represented_by("feature_name")
     variables: dict[str, Any] = {}
     for name in declared.names:
         if name in dimensions:
             continue
         variable: dict[str, Any] = {
             "type": "data" if name in declared.values else "auxiliary",
-            "dimensions": list(dimensions),
+            "dimensions": [feature] if feature and name == name_column else list(dimensions),
         }
         if name in declared.values and (unit := unit_of(artifact, name)):
             variable["unit"] = unit

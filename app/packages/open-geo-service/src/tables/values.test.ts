@@ -27,7 +27,11 @@ const collection: Collection = {
         landcover: { type: 'other', values: [10, 20, 30] },
         method: { type: 'other', values: ['share'] },
     },
-    'cube:variables': { share: { type: 'data' }, written_at: { type: 'auxiliary' } },
+    'cube:variables': {
+        share: { type: 'data' },
+        written_at: { type: 'auxiliary', dimensions: ['weights', 'district', 'month', 'area', 'landcover', 'method'] },
+        name: { type: 'auxiliary', dimensions: ['district'] },
+    },
     links: [
         { rel: 'derived_from', href: 'https://geoservice.example/stac/rasters/landcover/collection.json' },
         { rel: 'derived_from', href: 'https://geoservice.example/stac/rasters/population/collection.json' },
@@ -59,6 +63,7 @@ test('finds the columns by what they represent, and the choices among the other 
     expect(meanings).toEqual({
         collection_id: 'area',
         feature_id: 'district',
+        feature_name: 'name',
         period_start: 'month',
         period_type: 'monthly',
         values: ['share'],

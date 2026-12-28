@@ -20,7 +20,7 @@ export type WithColumns = {
     'table:primary_key'?: string[]
     'table:primary_datetime'?: string
     'cube:dimensions'?: Record<string, Dimension>
-    'cube:variables'?: Record<string, { type?: string; unit?: string }>
+    'cube:variables'?: Record<string, { type?: string; unit?: string; dimensions?: string[] }>
     links?: StacLink[]
 }
 
@@ -36,6 +36,8 @@ export type Cell = string | number | boolean | null | object
 /** The columns a table's rows are read by: those that place a row, its values and its choices. */
 export type Meanings = {
     feature_id?: string
+    /** The feature's name: an auxiliary column that depends on the feature alone. */
+    feature_name?: string
     collection_id?: string
     period_start?: string
     /** The period type its temporal dimension's step names, such as `monthly`, to name the periods by. */
@@ -78,6 +80,12 @@ export function columnMeanings(collection: WithColumns): Meanings {
     for (const [name, variable] of Object.entries(collection['cube:variables'] ?? {})) {
         if (variable.type === 'data') {
             meanings.values.push(name)
+        } else if (
+            meanings.feature_id &&
+            variable.dimensions?.length === 1 &&
+            variable.dimensions[0] === meanings.feature_id
+        ) {
+            meanings.feature_name ??= name
         }
     }
     return meanings

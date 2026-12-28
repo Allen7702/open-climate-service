@@ -34,11 +34,11 @@ export function hiddenColumns(rows: Row[], collection: Collection): string[] {
     const variables = collection['cube:variables'] ?? {}
     const meanings = columnMeanings(collection)
     const start = 'period' in (rows[0] ?? {}) ? meanings.period_start : undefined
-    const kept = new Set([meanings.feature_id, 'period', ...meanings.values])
+    const kept = new Set([meanings.feature_id, meanings.feature_name, 'period', ...meanings.values])
     return columnOrder(rows[0] ?? {}, collection).filter((name) => {
         const first = rows[0]?.[name] ?? null
         return (
-            variables[name]?.type === 'auxiliary' ||
+            (variables[name]?.type === 'auxiliary' && name !== meanings.feature_name) ||
             name === start ||
             (!kept.has(name) && rows.length > 1 && rows.every((row) => (row[name] ?? null) === first))
         )

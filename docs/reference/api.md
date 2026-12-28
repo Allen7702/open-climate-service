@@ -657,7 +657,8 @@ say, so a client needs no column names:
   (`2026-01`), `P7D` weekly, `P3M` quarterly and `P1Y` yearly; dekads, which have no duration,
   list their first days as `values`.
 - `cube:variables` has the value columns as `data` variables, with their unit, and every other
-  column as an `auxiliary` one.
+  column as an `auxiliary` one. Each variable's `dimensions` are all the key columns, except the
+  feature's name, which depends on the feature column alone.
 
 The table's feature column joins to the `table:primary_key` of the feature collection it links as
 `related`, the one whose id its collection dimension lists, whether or not it was computed from

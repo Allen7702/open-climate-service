@@ -190,6 +190,7 @@ def test_the_stac_collection_describes_the_table_and_meets_the_portolan_schema(
     variables = collection["cube:variables"]
     assert {name for name, variable in variables.items() if variable["type"] == "data"} == {"value"}
     assert variables["value"]["unit"] == "mm" and variables["value"]["dimensions"] == list(dimensions)
+    assert variables["feature_name"] == {**variables["feature_name"], "type": "auxiliary", "dimensions": ["feature_id"]}
     assert set(variables) == set(columns) - set(dimensions)
     assert "ogs:" not in json.dumps(collection)
 
