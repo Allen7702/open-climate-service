@@ -1883,6 +1883,17 @@
       "title": "Id",
       "type": "string"
      },
+     "item_type": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DatasetItemType"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "What a dataset or feature collection holds, as its dataset record's `itemType`."
+     },
      "kind": {
       "enum": [
        "source",

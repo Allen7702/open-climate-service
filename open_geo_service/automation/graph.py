@@ -5,7 +5,8 @@ Assembled from what OGS already records, so it needs no configuration of its own
 - a sync schedule keeps a dataset current from its data source;
 - a derived dataset's recipe runs its workflow when the dataset it refreshes on updates, reads
   further datasets, and publishes the derived dataset;
-- a pipeline runs when its input dataset updates (or by hand) and delivers to a destination.
+- a pipeline runs when its input dataset updates (or by hand) and delivers to a destination,
+  or writes a dataset on this instance, such as a table, which further steps can read.
 
 The graph is configuration, not history: what is set up to run, with the latest run of each
 step as its status. ``GET /automation/graph`` returns it as JSON; the web app draws each
@@ -21,6 +22,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from open_geo_service.ingestions.schemas import DatasetItemType
 from open_geo_service.system.app import APP_PATH
 
 _log = logging.getLogger(__name__)
@@ -45,6 +47,9 @@ class GraphNode(BaseModel):
     kind: NodeKind
     label: str = Field(description="Display name.")
     ref: str | None = Field(default=None, description="The id the node stands for (dataset id, workflow id).")
+    item_type: DatasetItemType | None = Field(
+        default=None, description="What a dataset or feature collection holds, as its dataset record's `itemType`."
+    )
     meta: list[str] = Field(default_factory=list, description="Short facts: coverage, schedule, workflow.")
     status: NodeStatus | None = None
     href: str | None = Field(default=None, description="Path of the node's page in the web app, relative to the mount.")
@@ -127,14 +132,16 @@ def _coverage(record: Any) -> str | None:
     return None
 
 
-def _dataset_node(dataset_id: str, datasets: Mapping[str, Any]) -> GraphNode:
+def _dataset_node(dataset_id: str, datasets: Mapping[str, Any], name: str | None = None) -> GraphNode:
+    """The dataset's box; labelled *name*, else its id, until it exists."""
     record = datasets.get(dataset_id)
     coverage = _coverage(record) if record is not None else None
     return GraphNode(
         id=f"dataset:{dataset_id}",
         kind="dataset",
-        label=getattr(record, "dataset_name", None) or dataset_id,
+        label=getattr(record, "dataset_name", None) or name or dataset_id,
         ref=dataset_id,
+        item_type=getattr(record, "item_type", None),
         meta=[coverage] if coverage else [],
         href=f"{APP_PATH}/datasets/{dataset_id}" if record is not None else None,
     )
@@ -268,6 +275,7 @@ def _features_node(collection_id: str, feature_names: Mapping[str, str]) -> Grap
         kind="features",
         label=feature_names.get(collection_id, collection_id),
         ref=collection_id,
+        item_type=DatasetItemType.FEATURE,
         href=f"{APP_PATH}/datasets/{collection_id}",
     )
 
@@ -294,16 +302,25 @@ def assemble_graph(
     destination_titles: Mapping[str, str] | None = None,
     workflow_titles: Mapping[str, str] | None = None,
     ingested: Collection[str] = (),
+    written: Mapping[str, tuple[str, str | None]] | None = None,
 ) -> AutomationGraph:
     """Build the graph from already-read inputs.
 
     ``recipes`` are those of derived datasets that exist, and ``refresh_jobs`` holds each one's
     latest refresh job by its output. ``ingested`` names the datasets fetched
     from a data source, as opposed to produced by a workflow: only those get a data source box.
+    ``written`` holds, by pipeline id, the dataset a pipeline's destination writes on this
+    instance and the name its settings give it.
     """
     b = _Builder()
     destination_titles = destination_titles or {}
     workflow_titles = workflow_titles or {}
+    written = written or {}
+
+    # The datasets a pipeline writes, first, so a step that reads one before its first write
+    # finds its name rather than a bare id.
+    for dataset_id, name in written.values():
+        b.node(_dataset_node(dataset_id, datasets, name))
 
     for schedule in schedules:
         record = datasets.get(schedule.dataset_id)
@@ -362,6 +379,12 @@ def assemble_graph(
             )
         for collection_id in collection_ids:
             b.edge(b.node(_features_node(collection_id, feature_names)), workflow_node, "input")
+        if spec.id in written:
+            # A dataset on this instance: the one box it has wherever the graph reaches it, so
+            # what reads it follows.
+            dataset_id, name = written[spec.id]
+            b.edge(workflow_node, b.node(_dataset_node(dataset_id, datasets, name)), "delivers")
+            continue
         # Destination settings are plugin-owned and opaque to the graph. A destination node is
         # scoped to its pipeline until plugins expose a generic, credential-free display binding;
         # guessing a target from a setting such as ``connection`` would make the core integration-
@@ -405,16 +428,18 @@ def build_graph() -> AutomationGraph:
     """Read the instance's schedules, recipes, pipelines and datasets, and assemble the graph."""
     datasets = _read_datasets()
     templates = _read_templates()
+    pipelines = _read_pipelines()
     return assemble_graph(
         datasets=datasets,
         feature_names=_read_feature_names(),
         schedules=_read_schedules(),
         recipes=_read_recipes(datasets, templates),
         refresh_jobs=_read_refresh_jobs(),
-        pipelines=_read_pipelines(),
+        pipelines=pipelines,
         destination_titles=_read_destination_titles(),
         workflow_titles=_read_workflow_titles(),
         ingested=_read_ingested(datasets, templates),
+        written=_read_written(pipelines),
     )
 
 
@@ -464,6 +489,26 @@ def _read_destination_titles() -> dict[str, str]:
         return titles
     except Exception:
         _log.exception("Destination plugin titles could not be read for the automation graph")
+        return {}
+
+
+def _read_written(pipelines: Sequence[Any]) -> dict[str, tuple[str, str | None]]:
+    """By pipeline id, the dataset its destination writes on this instance, as the plugin tells, and its name."""
+    try:
+        from open_geo_service.pipelines.service import destination_plugins
+
+        plugins = destination_plugins()
+        written: dict[str, tuple[str, str | None]] = {}
+        for record in pipelines:
+            destination = record.spec.destination
+            plugin = plugins.get(destination.plugin)
+            dataset_id = plugin.written_dataset(destination.settings) if plugin is not None else None
+            if dataset_id is not None:
+                name = destination.settings.get("name")
+                written[record.spec.id] = (dataset_id, name if isinstance(name, str) else None)
+        return written
+    except Exception:
+        _log.exception("Datasets written by pipelines could not be read for the automation graph")
         return {}
 
 

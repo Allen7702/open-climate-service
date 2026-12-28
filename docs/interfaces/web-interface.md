@@ -142,14 +142,17 @@ A pipeline's diagram draws the end-to-end data journey left to right: data sourc
 feature collections, workflows, derived datasets, and destination. The pipeline is the whole
 diagram; each executable box inside it is a workflow. If an upstream workflow publishes a
 dataset consumed by the destination-facing workflow, that workflow and derived dataset appear
-in the same journey. An ingested dataset shows its recorded data source even when it has no sync
+in the same journey. A pipeline that writes a table dataset ends in that table, named and
+linked to its page, rather than in a destination; a pipeline that reads the table follows it in
+both diagrams. Each dataset box says what it holds (raster, vector or table), as the datasets
+page does. An ingested dataset shows its recorded data source even when it has no sync
 schedule; a clock and schedule label appear on that connection only when a schedule exists.
 Solid arrows drive the next step, dashed arrows are inputs a step reads (a climate normal, a
 feature collection), and teal arrows deliver. A symbol over an arrow's label says what starts
 the step: a clock for a sync schedule, a bolt for an update of the dataset, a hand for a run
 started by hand. Each box shows its latest run and links to its page. The app draws each
 diagram from `GET /automation/graph`, the whole instance's lineage, keeping the part that feeds
-the pipeline.
+the pipeline and what follows it.
 
 A pipeline's page shows its workflow, inputs and destination, its checks, its dry run and the
 history of its runs, with the action each run needs. What a pipeline is and how its runs are

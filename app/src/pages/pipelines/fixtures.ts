@@ -240,6 +240,7 @@ export const graph = {
             kind: 'dataset',
             label: 'Rain, monthly',
             ref: 'rain_monthly',
+            item_type: 'coverage',
             meta: ['2025-01 to 2025-02'],
             status: { state: 'ok', label: 'Checked 21 Oct 06:00 UTC' },
             href: '/app/datasets/rain_monthly',
@@ -249,6 +250,7 @@ export const graph = {
             kind: 'features',
             label: 'Districts',
             ref: 'districts',
+            item_type: 'feature',
             href: '/app/datasets/districts',
         },
         {

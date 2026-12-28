@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { columnTitle, layout, pipelineFocus, type Graph } from './graph'
+import { columnTitle, laneOf, layout, pipelineFocus, type Graph } from './graph'
 import { graph } from './fixtures'
 
 test('a pipeline reading a derived dataset includes the workflow that publishes it, left to right', () => {
@@ -30,4 +30,23 @@ test('a pipeline reading a derived dataset includes the workflow that publishes 
     expect(columnTitle(['dataset'], 2)).toBe('Derived dataset')
 
     expect(pipelineFocus(graph as Graph, 'nope')).toEqual({ nodes: [], edges: [] })
+})
+
+test('an arrow that skips columns runs along a row free in every column it passes', () => {
+    const places = new Map([
+        ['stations', { column: 0, row: 0 }],
+        ['rain', { column: 0, row: 1 }],
+        ['pipeline', { column: 1, row: 1 }],
+        ['table', { column: 2, row: 1 }],
+        ['reader', { column: 3, row: 1 }],
+    ])
+    // The table sits in its reader's row, so the arrow from the stations keeps to their row.
+    expect(laneOf(places, 'stations', 'reader')).toBe(0)
+    expect(laneOf(places, 'rain', 'reader')).toBe(0)
+    // An arrow to the next column needs no lane.
+    expect(laneOf(places, 'table', 'reader')).toBeNull()
+    // With a box in every row between, the arrow runs below them all.
+    places.delete('stations')
+    places.set('other', { column: 1, row: 0 })
+    expect(laneOf(places, 'rain', 'reader')).toBe(2)
 })

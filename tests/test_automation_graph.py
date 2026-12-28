@@ -302,3 +302,57 @@ def test_an_unscheduled_dataset_upstream_of_a_recipe_keeps_its_data_source(
     # Workflow outputs have no data source of their own, though their templates copy a source name.
     ids = {node.id for node in graph.nodes}
     assert "source:chirps_anomaly" not in ids and "source:chirps_normal" not in ids
+
+
+def test_a_pipeline_that_writes_a_table_ends_in_that_table_which_further_steps_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table = SimpleNamespace(
+        **vars(_dataset("district_temperature", "District temperature", "Derived", "2026-01-01", "2026-10-15")),
+        item_type="table",
+    )
+    monkeypatch.setattr(ingestion_services, "list_datasets", lambda: SimpleNamespace(items=[*DATASETS, table]))
+
+    def pipeline(pipeline_id: str, reads: str, destination: dict[str, Any]) -> PipelineRecord:
+        spec = PIPELINE.spec.model_copy(
+            update={
+                "id": pipeline_id,
+                "workflow": PIPELINE.spec.workflow.model_copy(
+                    update={"arguments": {"dataset_id": reads, "geometries": {"from_features": "districts"}}}
+                ),
+                "destination": PIPELINE.spec.destination.model_copy(update=destination),
+            }
+        )
+        return PIPELINE.model_copy(update={"spec": spec})
+
+    pipelines = [
+        pipeline("to-table", "era5_daily", {"plugin": "table", "settings": {"dataset_id": "district_temperature"}}),
+        pipeline("table-to-dhis2", "district_temperature", {}),
+        # Read before the pipeline that writes it is met, and not delivered yet: its table is still
+        # named from that pipeline's settings, with no page to link to.
+        pipeline("station-rain-to-dhis2", "station_rain", {}),
+        pipeline(
+            "rain-to-table",
+            "chirps_monthly",
+            {"plugin": "table", "settings": {"dataset_id": "station_rain", "name": "Station rain"}},
+        ),
+    ]
+    monkeypatch.setattr(pipeline_store, "list_records", lambda: pipelines)
+
+    graph = _graph(client)
+    nodes = {node.id: node for node in graph.nodes}
+    edges = _edges(graph)
+
+    # One box for the table, between the pipeline that writes it and the one that reads it.
+    assert ("workflow:pipeline:to-table", "dataset:district_temperature", "delivers") in edges
+    assert ("dataset:district_temperature", "workflow:pipeline:table-to-dhis2", "updates") in edges
+    assert nodes["dataset:district_temperature"].label == "District temperature"
+    assert nodes["dataset:district_temperature"].href == "/app/datasets/district_temperature"
+    assert "destination:pipeline:to-table" not in nodes
+    # Another destination is drawn as before.
+    assert ("workflow:pipeline:table-to-dhis2", "destination:pipeline:table-to-dhis2", "delivers") in edges
+    assert (nodes["dataset:station_rain"].label, nodes["dataset:station_rain"].href) == ("Station rain", None)
+
+    # Each dataset box says what it holds, as the datasets page does.
+    held = ("dataset:district_temperature", "features:districts", "dataset:station_rain")
+    assert [nodes[node].item_type for node in held] == ["table", "feature", None]

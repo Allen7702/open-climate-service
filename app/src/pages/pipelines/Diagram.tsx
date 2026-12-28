@@ -1,12 +1,14 @@
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { basename, mount } from '../../app/config'
+import { datasetKind } from '../../format'
 import { useAutomationGraph } from './api'
 import {
     chainOf,
     clip,
     columnTitle,
     KIND_LABELS,
+    laneOf,
     layout,
     pipelineFocus,
     pipelineNode,
@@ -73,7 +75,10 @@ export function PipelineDiagram({ pipelineId, workflowId }: { pipelineId: string
     }
 
     const columns = Math.max(...[...places.values()].map((p) => p.column)) + 1
-    const rows = Math.max(...[...places.values()].map((p) => p.row)) + 1
+    const lanes = new Map(chain.edges.map((edge) => [edge, laneOf(places, edge.source, edge.target)]))
+    // An arrow can run along a spare row below the lowest box.
+    const rows =
+        Math.max(...[...places.values()].map((p) => p.row), ...[...lanes.values()].map((lane) => lane ?? 0)) + 1
     const width = columns * NODE_W + (columns - 1) * COL_GAP
     const height = HEAD + rows * NODE_H + (rows - 1) * ROW_GAP
     const box = (id: string) => {
@@ -126,7 +131,7 @@ export function PipelineDiagram({ pipelineId, workflowId }: { pipelineId: string
                     const from = box(edge.source)
                     const to = box(edge.target)
                     const [x1, y1, x2, y2] = [from.x + NODE_W, from.y + NODE_H / 2, to.x - 2, to.y + NODE_H / 2]
-                    const dx = Math.max(24, (x2 - x1) / 2)
+                    const { d, labelX, labelY } = route(x1, y1, x2, y2, lanes.get(edge) ?? null)
                     const on = lit?.edges.has(edge) ? ' ag-lit' : ''
                     // A lit arrow gets the lit head, except a delivery, which keeps its own colour.
                     const marker = on && edge.kind !== 'delivers' ? 'lit' : edge.kind
@@ -137,9 +142,9 @@ export function PipelineDiagram({ pipelineId, workflowId }: { pipelineId: string
                                 data-source={edge.source}
                                 data-target={edge.target}
                                 markerEnd={`url(#ag-arrow-${marker}-${key})`}
-                                d={`M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`}
+                                d={d}
                             />
-                            {edge.label && <EdgeLabel edge={edge} x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 5} lit={on} />}
+                            {edge.label && <EdgeLabel edge={edge} x={labelX} y={labelY} lit={on} />}
                         </g>
                     )
                 })}
@@ -180,6 +185,30 @@ export function PipelineDiagram({ pipelineId, workflowId }: { pipelineId: string
     )
 }
 
+/**
+ * An arrow's path and the place of its label. An arrow to the next column is one curve; one
+ * that skips columns runs along its free *lane* row, curving only in the gaps after its source
+ * and before its target, so no box between hides it.
+ */
+function route(x1: number, y1: number, x2: number, y2: number, lane: number | null) {
+    if (lane === null) {
+        const dx = Math.max(24, (x2 - x1) / 2)
+        return {
+            d: `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`,
+            labelX: (x1 + x2) / 2,
+            labelY: (y1 + y2) / 2 - 5,
+        }
+    }
+    const y = HEAD + lane * (NODE_H + ROW_GAP) + NODE_H / 2
+    const [xa, xb] = [x1 + COL_GAP, x2 - COL_GAP + 2]
+    const half = COL_GAP / 2
+    return {
+        d: `M${x1},${y1} C${x1 + half},${y1} ${xa - half},${y} ${xa},${y} H${xb} C${xb + half},${y} ${x2 - half},${y2} ${x2},${y2}`,
+        labelX: (xa + xb) / 2,
+        labelY: y - 5,
+    }
+}
+
 /** The app's own route for a box's page (hrefs in the graph are relative to the mount), else null. */
 function appPath(href: string | null | undefined): string | null {
     const address = href ? `${mount}${href}` : ''
@@ -189,7 +218,14 @@ function appPath(href: string | null | undefined): string | null {
 function Box({ node, x, y, marks }: { node: GraphNode; x: number; y: number; marks: string }) {
     const meta = node.meta ?? []
     const detail = meta[0] ?? (node.ref && node.ref !== node.label ? node.ref : '')
-    const status = node.status ? clip(node.status.label, 30) : ''
+    // What a dataset holds, worded as on the datasets page, beside its status, which is
+    // shortened to leave it room inside the box; the tooltip keeps the whole status.
+    const kind = node.item_type ? datasetKind(node.item_type) : null
+    const kindWidth = kind ? Math.round(18 + 6.2 * kind.length) : 0
+    const room = NODE_W - 20 - (kind ? kindWidth + 6 : 0)
+    const status = node.status ? clip(node.status.label, Math.min(30, Math.floor((room - 18) / 6.2))) : ''
+    const statusWidth = node.status ? Math.round(18 + 6.2 * status.length) : 0
+    const kindX = x + 10 + (statusWidth ? statusWidth + 6 : 0)
     const tooltip = [`${KIND_LABELS[node.kind]}: ${node.label}`, ...meta, ...(node.status ? [node.status.label] : [])]
     return (
         <g className={`ag-node ag-node-${node.kind}${marks}`} data-id={node.id}>
@@ -205,9 +241,17 @@ function Box({ node, x, y, marks }: { node: GraphNode; x: number; y: number; mar
             )}
             {node.status && (
                 <g className={`ag-status ag-${node.status.state}`}>
-                    <rect x={x + 10} y={y + 47} rx={9} width={Math.round(18 + 6.2 * status.length)} height={17} />
+                    <rect x={x + 10} y={y + 47} rx={9} width={statusWidth} height={17} />
                     <text x={x + 19} y={y + 59}>
                         {status}
+                    </text>
+                </g>
+            )}
+            {kind && (
+                <g className="ag-type">
+                    <rect x={kindX} y={y + 47} rx={9} width={kindWidth} height={17} />
+                    <text x={kindX + 9} y={y + 59}>
+                        {kind}
                     </text>
                 </g>
             )}

@@ -146,6 +146,35 @@ export function layout(graph: Required<Graph>): Map<string, { column: number; ro
     return new Map(graph.nodes.map((node) => [node.id, { column: layer.get(node.id)!, row: row.get(node.id)! }]))
 }
 
+/**
+ * The row an arrow that skips columns runs along, so no box it passes hides it: its source's
+ * row, else its target's, else any row free in every column between, else a spare row below the
+ * lowest box. Null for an arrow to the next column.
+ */
+export function laneOf(
+    places: Map<string, { column: number; row: number }>,
+    source: string,
+    target: string,
+): number | null {
+    const from = places.get(source)!
+    const to = places.get(target)!
+    if (to.column - from.column < 2) {
+        return null
+    }
+    const taken = new Set([...places.values()].map(({ column, row }) => `${column}:${row}`))
+    const rows = Math.max(...[...places.values()].map((place) => place.row)) + 1
+    const candidates = [from.row, to.row, ...Array.from({ length: rows }, (_, row) => row)]
+    const free = (row: number) => {
+        for (let column = from.column + 1; column < to.column; column++) {
+            if (taken.has(`${column}:${row}`)) {
+                return false
+            }
+        }
+        return true
+    }
+    return candidates.find(free) ?? rows
+}
+
 /** The heading over a column, singular when the column holds one box. */
 export function columnTitle(kinds: Kind[], index: number): string {
     const one = kinds.length === 1
