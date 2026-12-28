@@ -1,5 +1,6 @@
 import { NoticeBox, Tag } from '@dhis2/ui'
 import { useQuery } from '@tanstack/react-query'
+import { isDimensionless } from 'open-geo-service'
 import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api, unwrap } from '../../api/client'
@@ -147,7 +148,7 @@ function about(
         ['Identifier', dataset.dataset_id],
         ['Variable', dataset.variable],
         ['Standard name', template?.standard_name],
-        ['Units', dataset.units],
+        ['Units', isDimensionless(dataset.units) ? 'none (dimensionless)' : dataset.units],
         // A table's size; its rows are under Access, as CSV and JSON.
         ['Rows', rows === undefined ? '' : rows.toLocaleString('en')],
         ['Cell methods', template?.cell_methods],

@@ -1,4 +1,5 @@
 import { Tag } from '@dhis2/ui'
+import { isDimensionless } from 'open-geo-service'
 import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import type { Schemas } from '../../api/client'
@@ -199,7 +200,7 @@ function facts(source: DataSource): [string, ReactNode][] {
     return [
         ['Variable', source.variable],
         ['Standard name', source.standard_name],
-        ['Units', source.units],
+        ['Units', isDimensionless(source.units) ? 'none (dimensionless)' : source.units],
         ['Cell methods', source.cell_methods],
         ['Period type', source.period_type],
         ['Table schema', source.schema],

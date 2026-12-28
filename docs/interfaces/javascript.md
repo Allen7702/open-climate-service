@@ -46,7 +46,8 @@ These read nothing: they work out from a collection what an app needs to draw it
 | `isMappableTable(collection)` | Whether a table can be drawn over the features it reports on: its rows name a feature and a value. |
 | `parquetAsset(collection)` | A table's or feature collection's Parquet file, found by its media type and role. |
 | `rasterSource(collection)` | Where a raster's data is: its Icechunk repository and the branch to read. |
-| `rasterStyle(collection)` | How a raster is drawn: its variable, its colours over its value range or one colour per class, its units, nodata value and CRS, and the axes a reader steps through as `dimensions`, such as time. |
+| `rasterStyle(collection)` | How a raster is drawn: its variable, its colours over its value range or one colour per class, its units (none for a dimensionless quantity), nodata value and CRS, and the axes a reader steps through as `dimensions`, such as time. |
+| `unitLabel(unit)`, `isDimensionless(unit)` | A unit as shown after a value or in a heading, and whether it is `1`, the CF unit of a dimensionless quantity such as NDVI, which `unitLabel` shows as none. |
 | `stepIndices(dimensions)` | The step chosen on each axis, by index, which picks the 2-D slice of a raster to draw. |
 | `stepLabel(dimension, index)` | How a step reads on a slider or in a dropdown: `2026-03`, a date, a class. |
 | `styleAsset(collection)` | A feature collection's map style, found by its role. |

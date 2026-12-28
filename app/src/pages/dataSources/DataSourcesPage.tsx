@@ -15,6 +15,7 @@ import {
     Tag,
 } from '@dhis2/ui'
 import { useState } from 'react'
+import { unitLabel } from 'open-geo-service'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useDatasets, useDataSources } from '../../api/queries'
 import { Loaded, PageHeader } from '../../components/Page'
@@ -201,9 +202,14 @@ function describe(source: DataSource, ingested: boolean): Item {
         provider,
         description: (source.description ?? '').split(/\s+/).join(' ').trim(),
         kind,
-        chips: [kind, level, period, source.units ?? '', source.resolution ?? '', source.license?.label ?? ''].filter(
-            Boolean,
-        ),
+        chips: [
+            kind,
+            level,
+            period,
+            unitLabel(source.units),
+            source.resolution ?? '',
+            source.license?.label ?? '',
+        ].filter(Boolean),
         period,
         derived,
         status: source.status,

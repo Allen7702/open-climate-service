@@ -1,5 +1,6 @@
 import { readLinked, type ReadOptions } from '../catalog.js'
 import type { ClassEntry, Collection } from '../stac.js'
+import { unitLabel } from '../units.js'
 import type { Cell, Meanings, Row } from './columns.js'
 
 // Drawing a table dataset's values over the feature collection it reports on (CLIM-2126), from
@@ -86,10 +87,9 @@ export function valueRange(rows: Row[], selection: Selection): [number, number] 
 
 /** The value column's unit, as its datacube variable or its column gives it; a table has one per value column. */
 export function valueUnit(collection: Collection, value: string): string {
-    return (
+    return unitLabel(
         collection['cube:variables']?.[value]?.unit ??
-        collection['table:columns']?.find((column) => column.name === value)?.unit ??
-        ''
+            collection['table:columns']?.find((column) => column.name === value)?.unit,
     )
 }
 

@@ -1,6 +1,6 @@
-import type { Collection } from 'open-geo-service'
+import type { Collection, TableColumn } from 'open-geo-service'
 import { expect, test } from 'vitest'
-import { hiddenColumns } from './rows'
+import { heading, hiddenColumns } from './rows'
 
 test('keeps the feature, the period and the values shown, even when every row holds the same', () => {
     // One feature, and a run where no period had valid data: every row the same feature and no value.
@@ -21,4 +21,9 @@ test('keeps the feature, the period and the values shown, even when every row ho
         dataset_id: 'rain',
     })
     expect(hiddenColumns([row('2026-01'), row('2026-02')], collection)).toEqual(['period_start', 'unit', 'dataset_id'])
+})
+
+test('heads a value with its unit, and a dimensionless one with none', () => {
+    expect(heading('value', [{ name: 'value', unit: 'mm' }] as TableColumn[])).toBe('value (mm)')
+    expect(heading('ndvi', [{ name: 'ndvi', unit: '1' }] as TableColumn[])).toBe('ndvi')
 })

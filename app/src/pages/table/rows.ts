@@ -1,4 +1,11 @@
-import { columnMeanings, featureCollection, type Collection, type Row, type TableColumn } from 'open-geo-service'
+import {
+    columnMeanings,
+    featureCollection,
+    unitLabel,
+    type Collection,
+    type Row,
+    type TableColumn,
+} from 'open-geo-service'
 
 // What the table viewer shows of a dataset's rows: which columns, in what order, the reader's
 // filter, and the rows as a file. Columns are found by what the collection says they are, in
@@ -55,7 +62,7 @@ export function columnOrder(row: Row, collection: Collection): string[] {
 
 /** A column's heading: its name, and its unit where the collection declares one. */
 export function heading(name: string, columns: Columns): string {
-    const unit = columns?.find((column) => column.name === name)?.unit
+    const unit = unitLabel(columns?.find((column) => column.name === name)?.unit)
     return unit ? `${name} (${unit})` : name
 }
 

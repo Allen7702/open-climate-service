@@ -1,6 +1,7 @@
 import chroma from 'chroma-js'
 import { icechunkAsset } from '../assets.js'
 import type { ClassEntry, Collection } from '../stac.js'
+import { unitLabel } from '../units.js'
 import { dimensionStates, type DimensionState } from './dimensions.js'
 
 /**
@@ -84,7 +85,7 @@ export function rasterStyle(collection: Collection): RasterStyle {
         classes,
         classColours: colours,
         variable,
-        units: collection['cube:variables']?.[variable]?.unit ?? '',
+        units: unitLabel(collection['cube:variables']?.[variable]?.unit),
         fillValue: render.nodata ?? null,
         crs,
         dimensions: dimensionStates(collection['cube:dimensions']),

@@ -16,6 +16,7 @@ export {
     type Row,
     type TableColumn,
 } from './tables/columns.js'
+export { isDimensionless, unitLabel } from './units.js'
 export { featureCollection, type Feature, type FeatureCollection } from './tables/export.js'
 export { type Geometry } from './tables/geometry.js'
 export { type TableStyle, type TableValues } from './tables/style.js'
